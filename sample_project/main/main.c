@@ -61,6 +61,10 @@ static i2c_master_dev_handle_t sht30_dev = NULL;
 static i2c_master_dev_handle_t oled_dev  = NULL;
 static i2c_master_dev_handle_t ads_dev   = NULL;
 
+/* 最新传感器读数（主循环更新，AI 任务读取，避免并发读 I2C） */
+static float g_temp = 0.0f, g_hum = 0.0f;
+static int g_soil_mv = 0;
+
 /* ============ OLED（SSD1306/SSD1315）============ */
 #define OLED_W         128
 #define OLED_H         64
@@ -250,6 +254,104 @@ static void wecom_send_async(const char *content)
     xTaskCreate(wecom_send_task, "wecom", 12288, (void *)content, 5, NULL);
 }
 
+/* ============ DeepSeek AI 决策 ============ */
+static char resp_buf[2048];
+static int resp_len = 0;
+
+/* 收集 HTTP 响应体 */
+static esp_err_t http_event_handler(esp_http_client_event_t *evt)
+{
+    if (evt->event_id == HTTP_EVENT_ON_DATA) {
+        if (resp_len + evt->data_len < sizeof(resp_buf)) {
+            memcpy(resp_buf + resp_len, evt->data, evt->data_len);
+            resp_len += evt->data_len;
+        }
+    }
+    return ESP_OK;
+}
+
+/* 调 DeepSeek，把 AI 的决策写到 decision（如 "WATER 5" 或 "NONE"） */
+static int deepseek_decision(char *decision, size_t maxlen)
+{
+    char req[1024];
+    int t_deg = (int)(g_temp + 0.5f);   /* 温度取整，避免浮点格式化问题 */
+    int h_pct = (int)(g_hum + 0.5f);
+    snprintf(req, sizeof(req),
+        "{\"model\":\"deepseek-chat\",\"messages\":["
+        "{\"role\":\"system\",\"content\":\"你是智能花盆管家。根据传感器数据判断是否浇水，只回复两种格式之一：需要浇水回复 WATER <秒数>，例如 WATER 5；不需要回复 NONE。不要回复其他内容。\"},"
+        "{\"role\":\"user\",\"content\":\"土壤湿度 %d mV（阈值 150，越高越干），空气温度 %d 度，空气湿度 %d%%。需要浇水吗？\"}],"
+        "\"stream\":false}",
+        g_soil_mv, t_deg, h_pct);
+
+    resp_len = 0;
+    esp_http_client_config_t cfg = {
+        .url = "https://api.deepseek.com/chat/completions",
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = 30000,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .event_handler = http_event_handler,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    char auth[128];
+    snprintf(auth, sizeof(auth), "Bearer %s", DEEPSEEK_API_KEY);
+    esp_http_client_set_header(client, "Authorization", auth);
+    esp_http_client_set_post_field(client, req, strlen(req));
+    esp_err_t err = esp_http_client_perform(client);
+    int status = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+
+    if (err != ESP_OK || status != 200) {
+        ESP_LOGE(TAG, "DeepSeek 调用失败 err=%s status=%d", esp_err_to_name(err), status);
+        return -1;
+    }
+    resp_buf[resp_len] = '\0';
+    ESP_LOGI(TAG, "DeepSeek 原始回复: %s", resp_buf);
+
+    /* 提取 content 字段 */
+    const char *key = "\"content\":\"";
+    const char *p = strstr(resp_buf, key);
+    if (!p) return -1;
+    p += strlen(key);
+    const char *end = strchr(p, '"');
+    if (!end) return -1;
+    size_t len = end - p;
+    if (len >= maxlen) len = maxlen - 1;
+    memcpy(decision, p, len);
+    decision[len] = '\0';
+    return 0;
+}
+
+/* AI 管家任务：定期问 DeepSeek 要不要浇水 */
+static void ai_agent_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(10000));   /* 启动后 10 秒做第一次决策 */
+
+    while (1) {
+        char decision[64];
+        if (deepseek_decision(decision, sizeof(decision)) != 0) {
+            ESP_LOGW(TAG, "AI 决策失败，跳过本轮");
+        } else {
+            ESP_LOGI(TAG, "AI 决策: %s", decision);
+            if (strstr(decision, "WATER") != NULL) {
+                int seconds = 5;
+                sscanf(decision, "WATER %d", &seconds);
+                if (seconds <= 0 || seconds > 30) seconds = 5;
+
+                gpio_set_level(PIN_PUMP, 1);
+                vTaskDelay(pdMS_TO_TICKS(seconds * 1000));
+                gpio_set_level(PIN_PUMP, 0);
+
+                char msg[128];
+                snprintf(msg, sizeof(msg), "主人，多肉渴了，我浇了 %d 秒水", seconds);
+                wecom_send(msg);
+                ESP_LOGI(TAG, "AI 浇水 %d 秒完成", seconds);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(60000));   /* 每 60 秒决策一次 */
+    }
+}
+
 /* ============ WiFi ============ */
 static volatile bool wifi_connected = false;
 static bool wecom_boot_sent = false;
@@ -343,6 +445,8 @@ void app_main(void)
 
     wifi_init_sta();   /* 连 WiFi，连上后会给微信发"花盆上线" */
 
+    xTaskCreate(ai_agent_task, "ai_agent", 16384, NULL, 5, NULL);  /* AI 决策任务（大栈跑 TLS） */
+
     ESP_LOGI(TAG, "P0 auto-water loop start, threshold=%d mV", SOIL_DRY_THRESHOLD_MV);
 
     while (1) {
@@ -358,6 +462,7 @@ void app_main(void)
         int16_t soil_raw = 0;
         esp_err_t err_soil = ads1115_read_raw(&soil_raw);
         int soil_mv = soil_raw * 4096 / 32768;   /* ±4.096V -> mV */
+        g_temp = t; g_hum = h; g_soil_mv = soil_mv;   /* 存最新值给 AI 任务用 */
 
         /* 1.5 I2C 故障恢复：连续多次都失败 → 总线卡住了，重置一次 */
         static int i2c_fail_count = 0;
