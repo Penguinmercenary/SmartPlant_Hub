@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<script>window.__errs=[];addEventListener('error',e=>window.__errs.push((e.message||'')+' @ '+(e.filename||'')+':'+(e.lineno||'')));addEventListener('unhandledrejection',e=>window.__errs.push('rej: '+((e.reason&&e.reason.stack)||e.reason)));</script>
+<title>花房 v2 · 导轨喷淋版 — 概念模型</title>
+<!-- 跟 index.html 同一套 importmap：OrbitControls 里写的是裸名 'three' -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/"
+  }
+}
+</script>
+<style>
+  :root { --ink:#1F2933; --muted:#6B7A88; --green:#15803D; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; overflow:hidden; background:#F7F9F8;
+               font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; color:var(--ink); }
+  #stage { position:fixed; inset:0; }
+  canvas { display:block; }
+
+  #title { position:fixed; left:34px; top:28px; pointer-events:none; }
+  #title h1 { margin:0; font-size:22px; letter-spacing:.5px; font-weight:650; }
+  #title p  { margin:6px 0 0; font-size:13px; color:var(--muted); }
+  #title .dim { margin-top:10px; font-size:12px; color:var(--green); font-weight:600;
+                border-left:3px solid #BDE5C8; padding-left:8px; }
+
+  #hint { position:fixed; left:34px; bottom:24px; font-size:12px; color:var(--muted); }
+  #hint b { color:var(--ink); font-weight:600; }
+
+  .lab { position:fixed; pointer-events:none; transform:translate(-50%,-50%);
+         font-size:12px; line-height:1; white-space:nowrap; color:#2C3A45; }
+  .lab span { background:rgba(255,255,255,.92); border:1px solid #DCE6E1; border-radius:7px;
+              padding:5px 8px; box-shadow:0 1px 3px rgba(31,41,51,.08); }
+  .lab i { display:inline-block; width:5px; height:5px; border-radius:50%; background:var(--green);
+           margin-right:6px; vertical-align:1px; }
+  .lab.anchor::before { content:''; position:absolute; left:50%; top:50%; width:7px; height:7px;
+          margin:-3.5px 0 0 -3.5px; border-radius:50%; background:#15803D; box-shadow:0 0 0 3px rgba(21,128,61,.18); }
+  .lab.anchor span { position:absolute; left:12px; top:-9px; }
+  .lab.anchor.l span { left:auto; right:12px; }
+  #labels { position:fixed; inset:0; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="labels"></div>
+
+<div id="title">
+  <h1>花房 v2 · 柜式导轨喷淋</h1>
+  <p>铝型材柜体 · 双开门 · 6 盆位 · 循环风扇 + 顶部排气 · 移动喷头</p>
+  <div class="dim">560 × 380 × 460 mm　柜内约 63 L　外挂水箱 1.2 L</div>
+</div>
+<div id="hint">拖动旋转 · 滚轮缩放　|　<b>?demo=1</b> 演示喷头行走　<b>?labels=1</b> 显示标注</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { MATERIALS, PARTS, LABELS, VIEWS, PRODUCT } from './pod_concept.mjs';
+
+/* ---------------- 查询参数 ---------------- */
+const qs = new URLSearchParams(location.search);
+const viewName = qs.get('view') || 'hero';
+const showLabels = qs.get('labels') === '1';
+const demo = qs.get('demo') === '1';
+const mist = qs.get('mist') === '1';
+
+/* ---------------- 渲染器 ---------------- */
+const stage = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.02;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+
+/* 背景：上浅绿下暖白的渐变，跟网页那套浅色纸感一致 */
+(function background() {
+  const c = document.createElement('canvas');
+  c.width = 16; c.height = 256;
+  const g = c.getContext('2d').createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0.00, '#EDF4F1');
+  g.addColorStop(0.55, '#F7F9F7');
+  g.addColorStop(1.00, '#FBF9F4');
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 16, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  scene.background = tex;
+})();
+
+/* 环境贴图：让玻璃和铝件有反射，否则一律是死板的纯色 */
+(function environment() {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 256;
+  const ctx = c.getContext('2d');
+  const g = ctx.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, '#FFFFFF');
+  g.addColorStop(0.5, '#DCE7EC');
+  g.addColorStop(1, '#B9C6C2');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 512, 256);
+  const spot = ctx.createRadialGradient(150, 60, 4, 150, 60, 90);
+  spot.addColorStop(0, 'rgba(255,255,255,1)');
+  spot.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = spot; ctx.fillRect(0, 0, 512, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromEquirectangular(tex).texture;
+  pmrem.dispose();
+  tex.dispose();
+})();
+
+/* ---------------- 灯光 ---------------- */
+scene.add(new THREE.HemisphereLight(0xFFFFFF, 0xC9D4CF, 0.52));
+
+const key = new THREE.DirectionalLight(0xFFF3E2, 3.0);
+key.position.set(0.55, 1.05, 0.75);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.near = 0.1;
+key.shadow.camera.far = 3.0;
+key.shadow.camera.left = -0.55;
+key.shadow.camera.right = 0.55;
+key.shadow.camera.top = 0.62;
+key.shadow.camera.bottom = -0.12;
+key.shadow.bias = -0.0009;
+key.shadow.normalBias = 0.0025;
+scene.add(key);
+
+const fill = new THREE.DirectionalLight(0xDCEEFF, 0.85);
+fill.position.set(-0.85, 0.55, -0.6);
+scene.add(fill);
+
+const rim = new THREE.DirectionalLight(0xFFFFFF, 0.55);
+rim.position.set(-0.2, 0.4, 1.0);
+scene.add(rim);
+
+/* ---------------- 地面 ---------------- */
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(1.7, 64),
+  new THREE.MeshStandardMaterial({ color: 0xFBF9F5, roughness: 0.96, metalness: 0.0 })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.position.y = -0.002;
+floor.receiveShadow = true;
+scene.add(floor);
+
+/* ---------------- 建模 ---------------- */
+const root = new THREE.Group();
+root.scale.setScalar(0.001);           // 零件表是 mm，这里整体缩到米
+scene.add(root);
+
+const parts = {};
+const matCache = {};
+
+function material(name) {
+  if (matCache[name]) return matCache[name];
+  const m = MATERIALS[name];
+  const opts = {
+    color: m.color,
+    metalness: m.metalness ?? 0,
+    roughness: m.roughness ?? 0.7,
+  };
+  if (m.emissive !== undefined) {
+    opts.emissive = m.emissive;
+    opts.emissiveIntensity = m.emissiveIntensity ?? 1;
+  }
+  let mat;
+  if (m.opacity !== undefined && m.opacity < 1) {
+    mat = new THREE.MeshPhysicalMaterial({ ...opts, transparent: true, opacity: m.opacity,
+        depthWrite: m.opacity > 0.3, side: THREE.FrontSide,
+        clearcoat: m.clearcoat ?? 0, clearcoatRoughness: 0.05 });
+  } else {
+    mat = new THREE.MeshStandardMaterial(opts);
+  }
+  matCache[name] = mat;
+  return mat;
+}
+
+const D2R = Math.PI / 180;
+
+function build(p) {
+  const mat = material(p.mat);
+  let geo;
+
+  switch (p.t) {
+    case 'box':
+      geo = new THREE.BoxGeometry(p.s[0], p.s[1], p.s[2]);
+      break;
+    case 'cyl': {
+      geo = new THREE.CylinderGeometry(p.r2 ?? p.r1, p.r1, p.h, 40);
+      if (p.axis === 'x') geo.rotateZ(Math.PI / 2);
+      if (p.axis === 'z') geo.rotateX(Math.PI / 2);
+      break;
+    }
+    case 'lathe': {
+      const pts = p.prof.map(([r, y]) => new THREE.Vector2(r, y));
+      geo = new THREE.LatheGeometry(pts, 48);
+      break;
+    }
+    case 'sphere': {
+      geo = new THREE.SphereGeometry(1, 26, 18);
+      geo.scale(p.s[0], p.s[1], p.s[2]);
+      break;
+    }
+    case 'torus':
+      geo = new THREE.TorusGeometry(p.R, p.r, 14, 64);
+      geo.rotateX(Math.PI / 2);
+      break;
+    case 'tube': {
+      const path = new THREE.CatmullRomCurve3(
+        p.path.map(([x, y, z]) => new THREE.Vector3(x, y, z)), false, 'catmullrom', 0.2);
+      geo = new THREE.TubeGeometry(path, 90, p.r, 10, false);
+      break;
+    }
+    default:
+      console.warn('unknown primitive', p.t);
+      return;
+  }
+
+  const mesh = new THREE.Mesh(geo, mat);
+  const pp = p.p || [0, 0, 0];          // tube 这类自带绝对坐标的图元没有 p
+  mesh.position.set(pp[0], pp[1], pp[2]);
+  /* ⚠️ torus 的 r 是"管径"，不是旋转，别用 Array.isArray 判错 */
+  if (Array.isArray(p.r)) mesh.rotation.set(p.r[0] * D2R, p.r[1] * D2R, p.r[2] * D2R);
+  mesh.castShadow = p.mat !== 'glass' && p.mat !== 'mist';
+  mesh.receiveShadow = true;
+  mesh.name = p.id;
+  root.add(mesh);
+  parts[p.id] = mesh;
+  return mesh;
+}
+
+PARTS.forEach(build);
+
+/* 玻璃别挡住厚度排序 */
+['glass_front', 'glass_left', 'glass_right', 'tank'].forEach(id => {
+  if (parts[id]) { parts[id].renderOrder = 3; parts[id].material.depthWrite = false; }
+});
+if (parts.mist_cone) {
+  parts.mist_cone.renderOrder = 4;
+  parts.mist_cone.material.depthWrite = false;
+  /* 静态照片默认不画雾（一团半透明锥体看着像烟）；?mist=1 或演示时才显示 */
+  parts.mist_cone.visible = demo || mist;
+  if (!demo) parts.mist_cone.material.opacity = 0.13;
+}
+
+/* 水雾用"一串小水珠"来画，比一整块半透明锥体好认——小朋友一眼能看出在喷水 */
+const mistGroup = new THREE.Group();
+{
+  const dropGeo = new THREE.SphereGeometry(1, 8, 6);
+  const dropMat = new THREE.MeshStandardMaterial({
+    color: 0xEAF7FF, transparent: true, opacity: 0.62, roughness: 0.08, metalness: 0.0, depthWrite: false });
+  for (let i = 0; i < 34; i++) {
+    const t = Math.random();                  // 0 = 靠近喷口
+    const y = -t * 84 ;                        // 相对喷口向下
+    const rmax = 4 + t * 54;
+    const a = Math.random() * Math.PI * 2;
+    const rr = Math.sqrt(Math.random()) * rmax;
+    const m = new THREE.Mesh(dropGeo, dropMat);
+    m.position.set(Math.cos(a) * rr, y, Math.sin(a) * rr);
+    m.scale.setScalar(0.7 + Math.random() * 1.5);
+    m.userData = { a, rr, y, sp: 0.6 + Math.random() * 0.9 };
+    m.castShadow = false;
+    mistGroup.add(m);
+  }
+  mistGroup.position.set(0, 321, 0);           // 喷口位置（跟 nozzle_head 对齐）
+  mistGroup.visible = demo || mist;
+}
+root.add(mistGroup);
+
+/* ---------------- 相机 ---------------- */
+const v = VIEWS[viewName] || VIEWS.hero;
+const camera = new THREE.PerspectiveCamera(v.fov, innerWidth / innerHeight, 0.01, 20);
+camera.position.set(v.cam[0] / 1000, v.cam[1] / 1000, v.cam[2] / 1000);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(v.target[0] / 1000, v.target[1] / 1000, v.target[2] / 1000);
+controls.enableDamping = true;
+controls.dampingFactor = 0.07;
+controls.minDistance = 0.25;
+controls.maxDistance = 2.2;
+controls.maxPolarAngle = Math.PI * 0.52;
+controls.update();
+
+/* ---------------- 标注 ---------------- */
+const labelBox = document.getElementById('labels');
+const labelNodes = [];
+if (showLabels) {
+  LABELS.forEach((l, i) => {
+    const el = document.createElement('div');
+    el.className = 'lab anchor ' + (l.side === 'left' ? 'l' : 'r');
+    el.innerHTML = `<span><i></i>${l.text}</span>`;
+    const dot = document.createElement('div');
+    labelBox.appendChild(el);
+    labelNodes.push({ el, pos: new THREE.Vector3(l.pos[0] / 1000, l.pos[1] / 1000, l.pos[2] / 1000) });
+  });
+}
+
+const _v = new THREE.Vector3();
+function updateLabels() {
+  for (const n of labelNodes) {
+    _v.copy(n.pos).project(camera);
+    const x = (_v.x * 0.5 + 0.5) * innerWidth;
+    const y = (-_v.y * 0.5 + 0.5) * innerHeight;
+    n.el.style.transform = `translate(${x}px, ${y}px)`;
+    n.el.style.opacity = _v.z < 1 ? '1' : '0';
+  }
+}
+
+/* ---------------- 动画 ---------------- */
+let t0 = performance.now();
+const carriage = parts.carriage;
+const carriageCap = parts.carriage_cap;
+const nozzleStem = parts.nozzle_stem;
+const nozzleHead = parts.nozzle_head;
+const mistCone = parts.mist_cone;
+const hose = parts.hose;
+const hoseCurve = new THREE.CatmullRomCurve3(
+  PARTS.find(p => p.id === 'hose').path.map(([x, y, z]) => new THREE.Vector3(x, y, z)),
+  false, 'catmullrom', 0.2);
+
+function animate() {
+  requestAnimationFrame(animate);
+  const t = (performance.now() - t0) / 1000;
+
+  if (demo) {
+    const travel = 165;                                 // ±165mm 行程（柜体 560 宽）
+    const x = Math.sin(t * 0.42) * travel;
+    const mistOn = Math.abs(Math.sin(t * 0.55)) < 0.45;
+    for (const m of [carriage, carriageCap, nozzleStem, nozzleHead, mistGroup]) if (m) m.position.x = x;
+    if (mistGroup.visible) {
+      for (const d of mistGroup.children) {
+        d.position.y -= d.userData.sp * 2.2;
+        if (d.position.y < -90) d.position.y = 0;
+      }
+    }
+    if (mistCone) {
+      mistCone.position.x = x;
+      mistCone.visible = mistOn;
+      mistCone.material.opacity = mistOn ? 0.10 + 0.05 * Math.abs(Math.sin(t * 3.1)) : 0;
+    }
+    if (hose) {
+      // 水管跟着滑块走：只动最后一小段，看起来像拖链
+      const pts = hoseCurve.getPoints(90);
+      const tail = pts.slice(70).map((p, i, arr) => {
+        const k = i / Math.max(1, arr.length - 1);
+        return p.clone().setX(p.x + (x - 0) * k * k);
+      });
+      pts.splice(70, tail.length, ...tail);
+      hose.geometry.dispose();
+      hose.geometry = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 90, 3.2, 10, false);
+    }
+    if (parts.led_bar_a) {
+      parts.led_bar_a.material.emissiveIntensity = 0.6 + 0.35 * Math.sin(t * 0.9);
+    }
+  }
+
+  controls.update();
+  if (showLabels) updateLabels();
+  renderer.render(scene, camera);
+}
+animate();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+/* 给截图/调试用：window.pod.setView('rail') */
+window.pod = {
+  scene, root, parts, camera, controls, THREE,
+  setView(name) {
+    const vv = VIEWS[name];
+    camera.position.set(vv.cam[0] / 1000, vv.cam[1] / 1000, vv.cam[2] / 1000);
+    controls.target.set(vv.target[0] / 1000, vv.target[1] / 1000, vv.target[2] / 1000);
+    camera.fov = vv.fov; camera.updateProjectionMatrix();
+    controls.update();
+  },
+  ready: true,
+  info: PRODUCT,
+};
+</script>
+</body>
+</html>

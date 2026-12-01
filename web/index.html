@@ -1,0 +1,2007 @@
+<!DOCTYPE html>
+<html lang="zh-CN" style="color-scheme:light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#e9f1e6">
+<title>花房 · SmartPlant</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='rgb(47,125,79)'/><path d='M16 26V13' stroke='rgb(255,255,255)' stroke-width='2.6' stroke-linecap='round'/><path d='M16 17c-5.5 0-8.5-3.2-8.5-7.5 5.5 0 8.5 3.2 8.5 7.5z' fill='rgb(168,224,183)'/><path d='M16 20c5.5 0 8.5-3.2 8.5-7.5-5.5 0-8.5 3.2-8.5 7.5z' fill='rgb(214,241,220)'/></svg>">
+
+<!--
+  布局：整屏 3D 舞台（canvas 铺满）+ 浮在上面的玻璃面板
+    左列 = 传感器数据，右列 = 控制，中间留空给模型（鼠标可拖拽旋转）
+  窄屏（手机）：面板收到下面，舞台上移
+
+  3D 依赖：web/vendor/three/（本地副本，离线可用）
+  注意：.js 必须以 text/javascript 提供，否则浏览器拒绝执行 ES module
+        → 用 serve.bat / serve.py，别用 python -m http.server
+-->
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/"
+  }
+}
+</script>
+
+<style>
+  :root {
+    /* 取自 ui-ux-pro-max「Organic Biophilic」：自然有机 + 圆角 + 柔和阴影 */
+    --paper:#f0fdf4;
+    --card:#ffffff;
+    --card-soft:#f0f7f3;
+    --edge:#e2efe7;
+    --edge-strong:#cfe6d8;
+    --ink:#0f172a;
+    --ink2:#475569;
+    --ink3:#7d8f85;
+    --green:#15803d;
+    --green-deep:#0f5f2d;
+    --green-mid:#059669;
+    --green-soft:#eaf6ee;
+    --amber:#d97706;
+    --r-card:22px;
+    --r-ctl:13px;
+    --r-pill:999px;
+    --shadow:0 1px 2px rgb(15 23 42 / .04), 0 14px 34px -18px rgb(15 23 42 / .28);
+    --shadow-lift:0 2px 4px rgb(15 23 42 / .06), 0 22px 48px -22px rgb(15 23 42 / .34);
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { height:100%; }
+  body {
+    background:var(--paper); color:var(--ink);
+    font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px; line-height:1.5;
+    -webkit-font-smoothing:antialiased;
+    -webkit-tap-highlight-color:transparent;
+    overflow-x:hidden;
+  }
+  b, .v { font-variant-numeric:tabular-nums; }
+
+  /* ================= 3D 舞台 ================= */
+  #stage {
+    position:fixed; inset:0; z-index:0;
+    background:linear-gradient(180deg,#f2f8f0 0%,#dfeade 100%);
+  }
+  #stage canvas { display:block; width:100%; height:100%; }
+
+  /* 3D 没起来时的兜底 */
+  #twinfallback {
+    position:absolute; inset:0; display:grid; place-items:center;
+    text-align:center; padding:32px; font-size:13px; color:var(--ink2);
+    line-height:1.8;
+  }
+  #twinfallback code {
+    background:rgb(0 0 0 / .06); padding:1px 6px; border-radius:6px;
+    font-size:12px;
+  }
+
+  /* ================= 玻璃面板层 ================= */
+  .hud {
+    position:relative; z-index:1;
+    min-height:100%;
+    padding:calc(14px + env(safe-area-inset-top,0px))
+            calc(16px + env(safe-area-inset-right,0px))
+            calc(24px + env(safe-area-inset-bottom,0px))
+            calc(16px + env(safe-area-inset-left,0px));
+    display:grid;
+    /* 左右等宽 → 中间那列 = 屏幕正中，3D 模型才会在中间 */
+    grid-template-columns:260px minmax(0, 1fr) 260px;
+    grid-template-rows:auto auto minmax(0, 1fr);
+    gap:16px;
+    align-items:start;
+    pointer-events:none;        /* 中间空白处让 3D 接管拖拽 */
+  }
+  .hud > * { pointer-events:auto; }
+
+  /* 显式占位，别让 auto-placement 把右列塞进中间 */
+  header.top     { grid-column:1 / -1; grid-row:1; }
+  .banner        { grid-column:1 / -1; grid-row:2; }
+  .col-left      { grid-column:1; grid-row:3; }
+  .col-right     { grid-column:3; grid-row:3; }
+
+  /* 顶部标题横跨三列 */
+  header.top {
+    grid-column:1 / -1;
+    display:flex; align-items:center; gap:12px;
+    margin-bottom:4px;
+    pointer-events:none;
+  }
+  header.top > * { pointer-events:auto; }
+  header.top h1 {
+    font-size:22px; font-weight:700; letter-spacing:-.02em; color:#16301f;
+  }
+  header.top .sub { font-size:11.5px; color:var(--ink3); margin-top:1px; }
+  .badge {
+    display:inline-flex; align-items:center; gap:6px;
+    background:var(--card); border:1px solid var(--edge);
+    padding:5px 13px; border-radius:var(--r-pill);
+    font-size:12.5px; font-weight:650; color:var(--green-deep);
+    box-shadow:var(--shadow);
+  }
+  .conn {
+    margin-left:auto; display:inline-flex; align-items:center; gap:6px;
+    font-size:11.5px; color:var(--ink2);
+    background:var(--card); border:1px solid var(--edge);
+    padding:6px 12px; border-radius:var(--r-pill);
+    box-shadow:var(--shadow);
+  }
+  .conn i { width:6px; height:6px; border-radius:50%; background:var(--green); }
+  .conn.bad { color:#b23c12; }
+  .conn.bad i { background:#ef4444; }
+
+  /* ================= 玻璃卡片通用 ================= */
+  .panel {
+    background:var(--card);
+    border:1px solid var(--edge);
+    border-radius:var(--r-card);
+    box-shadow:var(--shadow);
+    overflow:hidden;
+    transition:box-shadow .22s, transform .22s, border-color .22s;
+  }
+  .panel:hover { box-shadow:var(--shadow-lift); border-color:var(--edge-strong); }
+  .panel + .panel { margin-top:12px; }
+
+  /* 左列：数据 */
+  .col-left { display:flex; flex-direction:column; gap:12px; }
+  .metric {
+    padding:15px 17px 16px;
+    display:flex; flex-direction:column; gap:3px;
+    position:relative;
+  }
+  /* 有机曲线的装饰：右上角一片淡叶形 */
+  .metric::after {
+    content:''; position:absolute; right:-16px; top:-16px;
+    width:64px; height:64px; border-radius:60% 40% 55% 45%;
+    background:var(--green-soft); opacity:.85;
+  }
+  .metric .k {
+    font-size:11px; color:var(--ink3); letter-spacing:.1em;
+    display:flex; align-items:center; gap:7px; position:relative; z-index:1;
+  }
+  .metric .k::before {
+    content:''; width:5px; height:5px; border-radius:50%;
+    background:var(--green-mid);
+  }
+  .metric .v {
+    font-size:31px; font-weight:680; letter-spacing:-.035em; line-height:1.05;
+    color:var(--ink); position:relative; z-index:1;
+  }
+  .metric .u { font-size:12px; color:var(--ink3); font-weight:500; margin-left:3px; }
+  .metric .v.na { color:var(--ink3); font-size:22px; }
+
+  /* 右列：控制 */
+  .col-right { display:flex; flex-direction:column; gap:12px; }
+
+  /* ===== AI 管家卡（这是"智能植物仓"的门面，放右列第一位）===== */
+  .ai-body {
+    display:flex; gap:11px; align-items:flex-start;
+    padding:2px 17px 15px;
+  }
+  .ai-dot {
+    flex:0 0 auto; width:9px; height:9px; margin-top:5px; border-radius:50%;
+    background:var(--green-mid);
+    box-shadow:0 0 0 0 rgb(5 150 105 / .5);
+    animation:aiPulse 2.1s ease-out infinite;
+  }
+  .ai-dot.off { background:var(--amber); animation:none; box-shadow:none; }
+  @keyframes aiPulse {
+    0%   { box-shadow:0 0 0 0 rgb(5 150 105 / .45); }
+    70%  { box-shadow:0 0 0 9px rgb(5 150 105 / 0); }
+    100% { box-shadow:0 0 0 0 rgb(5 150 105 / 0); }
+  }
+  @media (prefers-reduced-motion: reduce) { .ai-dot { animation:none; } }
+  .ai-text { flex:1; min-width:0; font-size:12.5px; color:var(--ink2); line-height:1.6; }
+  .ai-text b { color:var(--ink); font-weight:650; }
+  .ai-tag {
+    display:inline-block; margin-bottom:3px; padding:1px 8px;
+    border-radius:var(--r-pill); font-size:10.5px; font-weight:700;
+    background:var(--green-soft); color:var(--green-deep);
+  }
+  .ai-tag.off { background:#fdf1e3; color:#a35a12; }
+  .row { display:flex; align-items:center; gap:10px; padding:14px 17px; position:relative; }
+  .row + .row { border-top:1px solid var(--edge); }
+  .row h2 {
+    font-size:14.5px; font-weight:680; letter-spacing:-.01em;
+    display:flex; align-items:center; gap:8px;
+  }
+  /* 每个分区标题前一片小叶形，统一识别 */
+  .row h2::before {
+    content:''; width:7px; height:10px;
+    border-radius:60% 40% 55% 45%;
+    background:linear-gradient(160deg, var(--green-mid), var(--green-deep));
+    transform:rotate(-12deg);
+  }
+  .sub { font-size:11.5px; color:var(--ink3); }
+
+  button {
+    font:inherit; cursor:pointer; border:0; border-radius:var(--r-ctl);
+    min-height:40px; padding:9px 15px; font-size:13.5px; font-weight:650;
+    touch-action:manipulation; -webkit-tap-highlight-color:transparent;
+    transition:transform .12s, background .18s, box-shadow .18s;
+  }
+  button:active { transform:translateY(1px) scale(.985); }
+  button:focus-visible { outline:2.5px solid var(--green); outline-offset:2px; }
+  .primary { background:var(--green); color:#fff; box-shadow:0 8px 20px -10px rgb(21 128 61 / .9); }
+  .primary:hover { background:var(--green-deep); }
+  .ghost {
+    background:var(--card-soft); color:var(--ink);
+    border:1px solid var(--edge);
+  }
+  .ghost:hover { background:#e4f2e9; border-color:var(--edge-strong); }
+
+  /* 开关 */
+  .sw {
+    position:relative; flex:0 0 auto; width:48px; height:28px;
+    margin-left:auto; padding:0; min-height:28px;
+    border-radius:var(--r-pill); background:rgb(29 43 33 / .16);
+    border:1px solid rgb(255 255 255 / .5); cursor:pointer;
+    transition:background .2s;
+  }
+  .sw::after {
+    content:''; position:absolute; top:2px; left:2px; width:22px; height:22px;
+    border-radius:50%; background:#fff; box-shadow:0 1px 4px rgb(20 40 28 / .3);
+    transition:transform .22s cubic-bezier(.2,.8,.2,1);
+  }
+  .sw.on { background:var(--green); }
+  .sw.on::after { transform:translateX(20px); }
+  .sw:focus-visible { outline:2.5px solid var(--green); outline-offset:3px; }
+
+  input[type=range] {
+    -webkit-appearance:none; appearance:none;
+    width:100%; height:24px; background:transparent; cursor:pointer;
+  }
+  input[type=range]::-webkit-slider-runnable-track {
+    height:6px; border-radius:3px;
+    background:linear-gradient(90deg, var(--green) 0%, var(--green) var(--fill,0%), rgb(29 43 33 / .13) var(--fill,0%));
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance:none; appearance:none;
+    width:20px; height:20px; border-radius:50%; background:#fff;
+    border:2.5px solid var(--green); margin-top:-7px;
+    box-shadow:0 2px 8px rgb(20 40 28 / .28);
+  }
+  input[type=range]::-moz-range-thumb {
+    width:15px; height:15px; border-radius:50%; background:#fff;
+    border:2.5px solid var(--green);
+  }
+  input[type=range]:disabled { opacity:.4; cursor:not-allowed; }
+  input[type=range]:focus-visible { outline:2.5px solid var(--green); outline-offset:4px; border-radius:6px; }
+
+  input[type=number] {
+    font:inherit; font-variant-numeric:tabular-nums; font-weight:600;
+    background:rgb(255 255 255 / .6); color:var(--ink);
+    border:1px solid rgb(29 43 33 / .12); border-radius:var(--r-ctl);
+    padding:8px; width:58px; text-align:center;
+  }
+
+  .slider-wrap { padding:0 15px 14px; }
+  .slider-head { display:flex; align-items:baseline; gap:8px; padding-bottom:2px; }
+  .slider-head .pct { margin-left:auto; font-size:18px; font-weight:700; color:var(--green-deep); }
+  .hint { font-size:11.5px; color:var(--ink3); line-height:1.6; padding:0 15px 13px; }
+  .hint.on { color:var(--green-deep); font-weight:650; }
+
+  /* 浇水进度 */
+  .prog { display:none; height:5px; margin:0 15px 12px; border-radius:3px;
+          background:rgb(29 43 33 / .12); overflow:hidden; }
+  .prog.show { display:block; }
+  .prog i { display:block; height:100%; width:0; background:var(--green);
+            border-radius:3px; transition:width .35s linear; }
+
+  /* 交互记录 */
+  .log { padding:0 15px 8px; max-height:150px; overflow:auto; }
+  .logitem { display:flex; gap:8px; align-items:baseline; padding:7px 0;
+             border-top:1px solid rgb(29 43 33 / .07); font-size:12px; }
+  .logitem:first-child { border-top:0; }
+  .logitem .k {
+    flex:0 0 auto; font-size:10.5px; font-weight:650; padding:1px 7px;
+    border-radius:var(--r-pill); background:var(--green-soft); color:var(--green-deep);
+  }
+  .logitem .k.off { background:rgb(29 43 33 / .08); color:var(--ink3); }
+  .logitem .x { flex:1; min-width:0; color:var(--ink2); word-break:break-word; }
+  .logitem .t { flex:0 0 auto; color:var(--ink3); font-size:10.5px; }
+  .logempty { padding:8px 0 12px; font-size:11.5px; color:var(--ink3); }
+
+  .shot { width:100%; height:auto; display:none; cursor:zoom-in;
+          border-radius:var(--r-ctl); margin-top:8px; }
+  .cambar { padding:0 15px 14px; }
+
+  /* 离线横幅 */
+  .banner {
+    grid-column:1 / -1; display:none; gap:8px;
+    background:rgb(255 247 237 / .9); border:1px solid rgb(254 215 170 / .9);
+    color:#9a3412; border-radius:var(--r-ctl); padding:10px 14px;
+    font-size:12px; line-height:1.55;
+    box-shadow:var(--shadow);
+  }
+  .banner.show { display:flex; }
+
+  /* 右下角操作提示 */
+  .tip {
+    position:fixed; right:18px; bottom:16px; z-index:2;
+    font-size:11px; color:var(--ink3);
+    background:var(--card); border:1px solid var(--edge);
+    padding:5px 11px; border-radius:var(--r-pill);
+    pointer-events:none;
+  }
+
+  /* 全屏看图 */
+  #lightbox {
+    position:fixed; inset:0; z-index:50; display:none; place-items:center;
+    background:rgb(8 18 12 / .94); padding:16px;
+  }
+  #lightbox.show { display:grid; }
+  #lightbox img { max-width:100%; max-height:100%; border-radius:12px; }
+  #lightbox p { color:#cfe0d4; font-size:12px; margin-top:12px; text-align:center; }
+
+  /* ================= 响应式 ================= */
+  @media (max-width: 980px) {
+    .hud {
+      grid-template-columns:1fr;
+      grid-template-rows:auto;
+      gap:12px;
+      padding-bottom:calc(20px + env(safe-area-inset-bottom,0px));
+    }
+    /* 手机：舞台变成上半屏，面板在下面滚 */
+    #stage { position:fixed; inset:0 0 auto 0; height:52vh; }
+    .hud { padding-top:calc(52vh + 10px); }
+    header.top, .banner, .col-left, .col-right {
+      grid-column:1; grid-row:auto;
+    }
+    header.top { margin-top:0; }
+    .col-left {
+      display:grid; grid-template-columns:1fr 1fr; gap:10px;
+    }
+    .metric { padding:11px 13px; }
+    .metric .v { font-size:24px; }
+    .tip { display:none; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition:none !important; }
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <div id="twinfallback">3D 视图加载中…</div>
+</div>
+
+<div class="hud">
+
+  <header class="top">
+    <div>
+      <h1>花房</h1>
+      <div class="sub">SmartPlant · 192.168.4.1</div>
+    </div>
+    <span class="badge" id="moodbadge">🌱 开心</span>
+    <div class="conn" id="status" aria-live="polite"><i></i>连接中…</div>
+  </header>
+
+  <div class="banner" id="banner">
+    <span><b>外网未连接</b>：AI 决策、微信推送、巴法云同步已暂停。本地控制不受影响。</span>
+  </div>
+
+  <!-- ============ 左列：传感器 ============ -->
+  <div class="col-left">
+    <div class="panel metric"><span class="k">温度</span>
+      <span class="v"><b id="temp">--</b><span class="u">°C</span></span></div>
+    <div class="panel metric"><span class="k">湿度</span>
+      <span class="v"><b id="hum">--</b><span class="u">%</span></span></div>
+    <div class="panel metric"><span class="k">土壤</span>
+      <span class="v"><b id="soil">--</b><span class="u">mV</span></span></div>
+    <div class="panel metric"><span class="k">光照</span>
+      <span class="v"><b id="lux">--</b><span class="u">lx</span></span></div>
+
+    <!-- 调试用：切品种/阶段。以后由摄像头识别自动填，这块会变成只读展示 -->
+    <div class="panel">
+      <div class="row"><h2>品种</h2>
+        <span class="sub" id="spname" style="margin-left:auto">--</span></div>
+      <div class="row" style="flex-wrap:wrap;gap:7px" id="splist"></div>
+      <div class="row" style="flex-wrap:wrap;gap:7px;border-top:1px solid var(--edge)" id="stglist"></div>
+      <div class="row" style="flex-wrap:wrap;gap:7px;border-top:1px solid var(--edge)" id="sealist"></div>
+      <div class="row" style="flex-wrap:wrap;gap:7px;border-top:1px solid var(--edge)" id="wxlist"></div>
+      <div class="hint" id="wxinfo">天气：手动</div>
+    </div>
+  </div>
+
+  <!-- ============ 右列：控制 ============ -->
+  <div class="col-right">
+
+    <!-- AI 管家：智能植物仓的核心，不是附加面板 -->
+    <div class="panel">
+      <div class="row">
+        <h2>AI 管家</h2>
+        <span class="sub" id="aistate" style="margin-left:auto">未连接</span>
+      </div>
+      <div class="ai-body">
+        <span class="ai-dot off" id="aidot"></span>
+        <div class="ai-text">
+          <span class="ai-tag off" id="aitag">离线</span>
+          <div id="aitext">AI 决策需要外网。连上路由器后，这里会显示它最近一次判断。</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 空盆状态：一等公民，空盆时自动照顾全部暂停 -->
+    <div class="panel">
+      <div class="row">
+        <div>
+          <div style="font-size:13.5px;font-weight:600">盆里有植物</div>
+          <div class="sub" id="potnote">空盆时自动浇水与 AI 决策暂停</div>
+        </div>
+        <button id="potsw" class="sw on" role="switch" aria-checked="true"
+                aria-label="盆里有植物" onclick="togglePot()"></button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="row">
+        <h2>补光灯</h2>
+        <span class="sub" id="dayphase" style="margin-left:auto">--</span>
+      </div>
+      <div class="row">
+        <div>
+          <div style="font-size:13.5px;font-weight:600">自动日光</div>
+          <div class="sub">05:00 渐亮，17:00 渐暗</div>
+        </div>
+        <button id="autosw" class="sw" role="switch" aria-checked="false"
+                aria-label="自动日光" onclick="toggleAuto()"></button>
+      </div>
+      <div class="slider-wrap">
+        <div class="slider-head">
+          <span class="sub" id="lightcap">亮度</span>
+          <span class="pct" id="lightpct">0%</span>
+        </div>
+        <input type="range" id="light" min="0" max="100" value="0"
+               oninput="setLight(this.value)" aria-label="补光灯亮度">
+        <div class="sub" id="clocktext" style="margin-top:2px">时钟未同步</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="row">
+        <h2>风扇</h2>
+        <span class="sub" id="fanstate"></span>
+        <button id="fansw" class="sw" role="switch" aria-checked="false"
+                aria-label="风扇" onclick="toggleFan()"></button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="row">
+        <h2>浇水</h2>
+        <input type="number" id="sec" min="1" max="30" value="5"
+               aria-label="浇水秒数" style="margin-left:auto">
+        <button class="primary" onclick="water()">浇水</button>
+      </div>
+      <div class="hint" id="wsinfo" aria-live="polite">--</div>
+      <div class="prog" id="prog"><i id="progbar"></i></div>
+    </div>
+
+    <div class="panel">
+      <div class="row"><h2>土壤标定</h2>
+        <span class="sub" style="margin-left:auto">决定浇水阈值</span></div>
+      <div class="row" style="flex-wrap:wrap">
+        <button class="ghost" onclick="cal('cal_dry')">记下干值</button>
+        <button class="ghost" onclick="cal('cal_wet')">记下湿值</button>
+        <button class="ghost" onclick="calClear()">清除</button>
+      </div>
+      <div class="hint" id="calinfo">读取中</div>
+    </div>
+
+    <div class="panel">
+      <div class="row"><h2>交互记录</h2>
+        <span class="sub" style="margin-left:auto" id="aihint">AI 与动作</span></div>
+      <div class="log" id="ailog" role="log" aria-live="polite" aria-label="交互记录">
+        <div class="logempty">还没有记录</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="row"><h2>摄像头</h2>
+        <span class="sub" style="margin-left:auto" id="caminfo">OV3660</span>
+        <button class="primary" onclick="snap()">拍一张</button></div>
+      <div class="cambar">
+        <img id="snapimg" class="shot" alt="摄像头快照" width="320" height="240">
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<div class="tip">拖拽旋转 · 滚轮缩放</div>
+
+<div id="lightbox" onclick="closeShot()">
+  <div>
+    <img id="lightimg" alt="摄像头快照（全屏）">
+    <p>点任意处关闭</p>
+  </div>
+</div>
+
+<!-- ================== 数据层（与 3D 无关） ================== -->
+<script>
+/* ===== 设备 API 基地址 ===== */
+let API = new URLSearchParams(location.search).get('api');
+if (API) localStorage.setItem('sp_api', API);
+API = API || localStorage.getItem('sp_api') || 'http://192.168.4.1';
+API = API.replace(/\/+$/, '');
+
+let fanOn = false;
+let lightAuto = true;
+let lightMax = 0;
+let lastClockSync = 0;
+let tick = 0;
+/* 浇水乐观动画：固件在浇水那几秒里是阻塞的（httpd 单任务），
+ * /api/state 根本回不来，所以前端按自己按下的时间先演一遍。 */
+let localPumpUntil = 0;
+let localPumpSec = 0;
+let potEmpty = true;
+
+async function togglePot() {
+  const next = potEmpty ? 0 : 1;   /* POT 0=有植物 1=空盆 */
+  try {
+    const r = await fetch(API + '/api/action?action=POT&value=' + next, { cache: 'no-store' });
+    if (r.ok) { potEmpty = next === 1; paintPot(); }
+  } catch (e) {
+    /* 连不上就保持原状，别假装成功 */
+  }
+  setTimeout(refresh, 400);
+}
+
+function paintPot() {
+  const sw = document.getElementById('potsw');
+  if (!sw) return;
+  sw.classList.toggle('on', !potEmpty);
+  sw.setAttribute('aria-checked', potEmpty ? 'false' : 'true');
+  document.getElementById('potnote').textContent = potEmpty
+    ? '当前是空盆：自动浇水与 AI 决策已暂停'
+    : '有植物：自动浇水与 AI 决策正常';
+  document.getElementById('potnote').style.color = potEmpty ? '#a35a12' : '';
+}
+
+const PHASE_NAME = ['夜', '日出', '白天', '日落'];
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+  });
+}
+function agoText(sec) {
+  if (sec < 60) return sec + ' 秒前';
+  if (sec < 3600) return Math.floor(sec / 60) + ' 分钟前';
+  if (sec < 86400) return Math.floor(sec / 3600) + ' 小时前';
+  return Math.floor(sec / 86400) + ' 天前';
+}
+
+async function refresh() {
+  const conn = document.getElementById('status');
+  try {
+    const r = await fetch(API + '/api/state', { cache: 'no-store' });
+    const s = await r.json();
+
+    document.getElementById('temp').textContent = s.temp.toFixed(1);
+    document.getElementById('hum').textContent = s.hum.toFixed(1);
+    document.getElementById('soil').textContent = s.soil;
+    const luxEl = document.getElementById('lux');
+    luxEl.textContent = s.lux_ok ? Math.round(s.lux) : '--';
+    luxEl.parentElement.classList.toggle('na', !s.lux_ok);
+
+    conn.className = 'conn';
+    conn.innerHTML = '<i></i>已连接';
+    document.getElementById('banner').classList.toggle('show', !s.net);
+    document.getElementById('moodbadge').textContent = '🌱 ' + (s.mood || '开心');
+
+    /* AI 管家状态：外网决定能不能决策 */
+    const aiOn = s.net !== false;
+    document.getElementById('aistate').textContent = aiOn ? '在线' : '离线';
+    const dot = document.getElementById('aidot');
+    const tag = document.getElementById('aitag');
+    dot.classList.toggle('off', !aiOn);
+    tag.classList.toggle('off', !aiOn);
+    tag.textContent = aiOn ? '运行中' : '离线';
+
+    /* 风扇 */
+    fanOn = !!s.fan;
+    const fsw = document.getElementById('fansw');
+    fsw.classList.toggle('on', fanOn);
+    fsw.setAttribute('aria-checked', fanOn ? 'true' : 'false');
+    document.getElementById('fanstate').textContent = fanOn ? '运行中' : '';
+
+    /* 空盆状态：固件是唯一真源 */
+    if (typeof s.pot_empty === 'boolean') {
+      potEmpty = s.pot_empty;
+      paintPot();
+    }
+
+    /* 浇水 */
+    let left = Number(s.pump_left) || 0;
+    let total = Number(s.pump_total) || 0;
+    /* 固件那 5 秒在阻塞，状态拿不到 → 用本地计时补齐进度条 */
+    if (left === 0 && Date.now() < localPumpUntil) {
+      left = Math.ceil((localPumpUntil - Date.now()) / 1000);
+      total = localPumpSec;
+    }
+    const wsi = document.getElementById('wsinfo');
+    const wsName = s.ws || '待机';
+    if (left > 0) wsi.textContent = '浇水中 · 还剩 ' + left + ' 秒';
+    else if (typeof s.water_ago === 'number' && s.water_ago >= 0)
+      wsi.textContent = wsName + ' · 上次浇水 ' + agoText(s.water_ago);
+    else wsi.textContent = wsName + ' · 本次开机后还没浇过水';
+    wsi.classList.toggle('on', left > 0);
+
+    const prog = document.getElementById('prog');
+    const bar = document.getElementById('progbar');
+    prog.classList.toggle('show', left > 0 && total > 0);
+    bar.style.width = (left > 0 && total > 0)
+      ? Math.min(100, (1 - left / total) * 100).toFixed(1) + '%' : '0%';
+
+    /* 补光灯 */
+    lightAuto = !!s.auto;
+    const asw = document.getElementById('autosw');
+    asw.classList.toggle('on', lightAuto);
+    asw.setAttribute('aria-checked', lightAuto ? 'true' : 'false');
+
+    const slider = document.getElementById('light');
+    if (s.light_max > 0 && s.light_max !== lightMax) {
+      lightMax = s.light_max;
+      slider.max = lightMax;
+    }
+    slider.disabled = lightAuto;
+    document.getElementById('lightcap').textContent = lightAuto
+      ? '亮度（自动）' : ('亮度（上限 ' + (lightMax || 80) + '%）');
+    if (document.activeElement !== slider) {
+      slider.value = s.light;
+      document.getElementById('lightpct').textContent = s.light + '%';
+      slider.style.setProperty('--fill', (s.light / (lightMax || 100) * 100) + '%');
+    }
+
+    /* 时钟 + 昼夜 */
+    const ph = (s.phase >= 0 && s.phase <= 3) ? s.phase : 2;
+    const t = s.clock_ok
+      ? (String(s.hour).padStart(2, '0') + ':' + String(s.min).padStart(2, '0'))
+      : '--:--';
+    document.getElementById('dayphase').textContent = PHASE_NAME[ph] + ' ' + t;
+    document.getElementById('clocktext').textContent = s.clock_ok
+      ? ('时钟已同步 ' + t + '（' + PHASE_NAME[ph] + '）')
+      : '时钟未同步，正在用手机时间校准';
+
+    /* 标定 */
+    const ci = document.getElementById('calinfo');
+    if (!s.thr) {
+      ci.textContent = '未标定，自动浇水已禁用。把传感器放空气里点「记下干值」，泡水里点「记下湿值」。';
+    } else {
+      ci.textContent = '阈值 ' + s.thr + ' mV（干 ' + s.dry + '，湿 ' + s.wet + '）。';
+    }
+
+    /* 丢给 3D：本地浇水窗口 + 固件状态取并集 */
+    const pumping = !!s.pump || Date.now() < localPumpUntil;
+    if (window.twin3d) {
+      s.pump = pumping;
+      window.twin3d.update(s);
+    }
+
+    if ((tick++ % 3) === 0) refreshAiLog();
+    maybeSyncClock(s);
+  } catch (e) {
+    conn.className = 'conn bad';
+    conn.innerHTML = '<i></i>离线';
+  }
+}
+
+async function refreshAiLog() {
+  const box = document.getElementById('ailog');
+  try {
+    const r = await fetch(API + '/api/ai', { cache: 'no-store' });
+    if (!r.ok) throw new Error('no ai');
+    const d = await r.json();
+    const ev = Array.isArray(d.events) ? d.events : [];
+    if (!ev.length) {
+      box.innerHTML = '<div class="logempty">还没有记录。按一下「浇水」，或等 AI 决策一次。</div>';
+      return;
+    }
+    /* AI 管家卡显示最近一条 AI 判断（优先 AI 事件，没有就取最新一条） */
+    const aiEv = ev.slice().reverse().find(function (e) { return e.k === 'AI'; }) ||
+                 ev[ev.length - 1];
+    const aiText = document.getElementById('aitext');
+    if (aiText && aiEv) {
+      aiText.innerHTML = '<b>' + esc(aiEv.x) + '</b><br>' +
+        '<span style="color:var(--ink3);font-size:11px">' + agoText(aiEv.ago) + '</span>';
+    }
+    box.innerHTML = ev.slice().reverse().map(function (e) {
+      const off = (e.k === '离线' || e.k === '失败');
+      return '<div class="logitem">' +
+        '<span class="k' + (off ? ' off' : '') + '">' + esc(e.k) + '</span>' +
+        '<span class="x">' + esc(e.x) + '</span>' +
+        '<span class="t">' + agoText(e.ago) + '</span></div>';
+    }).join('');
+  } catch (err) {
+    box.innerHTML = '<div class="logempty">交互记录暂不可用</div>';
+  }
+}
+
+function maybeSyncClock(s) {
+  const now = Date.now();
+  if (now - lastClockSync < 300000) return;
+  const d = new Date();
+  const locMin = d.getHours() * 60 + d.getMinutes();
+  const devMin = s.clock_ok ? (s.hour * 60 + s.min) : -9999;
+  if (s.clock_ok && Math.abs(devMin - locMin) <= 2) { lastClockSync = now; return; }
+  lastClockSync = now;
+  fetch(API + '/api/action?action=settime&value=' + Math.floor(now / 1000))
+    .then(() => setTimeout(refresh, 600));
+}
+
+function setLight(v) {
+  document.getElementById('lightpct').textContent = v + '%';
+  document.getElementById('light').style.setProperty('--fill', (v / (lightMax || 100) * 100) + '%');
+  if (lightAuto) {
+    fetch(API + '/api/action?action=auto&value=0')
+      .then(() => fetch(API + '/api/action?action=light&value=' + v))
+      .then(() => setTimeout(refresh, 350));
+  } else {
+    fetch(API + '/api/action?action=light&value=' + v).then(() => setTimeout(refresh, 300));
+  }
+}
+function toggleAuto() {
+  fetch(API + '/api/action?action=auto&value=' + (lightAuto ? 0 : 1))
+    .then(() => setTimeout(refresh, 400));
+}
+function toggleFan() {
+  fetch(API + '/api/action?action=fan&value=' + (fanOn ? 0 : 1))
+    .then(() => setTimeout(refresh, 400));
+}
+function water() {
+  const sec = Math.max(1, Math.min(30, Number(document.getElementById('sec').value) || 5));
+  /* 立刻本地开始演：不等固件回话（那 5 秒它不回 /api/state） */
+  localPumpSec = sec;
+  localPumpUntil = Date.now() + sec * 1000;
+  if (window.twin3d && window.twin3d.pumpBurst) window.twin3d.pumpBurst(sec);
+  fetch(API + '/api/action?action=water&value=' + sec)
+    .then(function () { setTimeout(refresh, 400); })
+    .catch(function () { /* 离线也照演，用户按了就说明想浇 */ });
+}
+function cal(what) {
+  fetch(API + '/api/action?action=' + what + '&value=0').then(() => setTimeout(refresh, 600));
+}
+function calClear() {
+  if (!confirm('清除土壤标定？\n\n清除后自动浇水会停用，需要重新标定干/湿两个值。')) return;
+  fetch(API + '/api/action?action=cal_clear&value=0').then(() => setTimeout(refresh, 600));
+}
+function snap() {
+  const img = document.getElementById('snapimg');
+  const info = document.getElementById('caminfo');
+  info.textContent = '拍摄中…';
+  const probe = new Image();
+  probe.onload = function () {
+    img.src = probe.src;
+    img.style.display = 'block';
+    info.textContent = probe.naturalWidth + '×' + probe.naturalHeight + ' · 点图放大';
+  };
+  probe.onerror = function () {
+    img.style.display = 'none';
+    info.textContent = '摄像头没响应';
+  };
+  probe.src = API + '/api/snapshot?t=' + Date.now();
+}
+function openShot(src) {
+  if (!src) return;
+  document.getElementById('lightimg').src = src;
+  document.getElementById('lightbox').classList.add('show');
+}
+function closeShot() {
+  document.getElementById('lightbox').classList.remove('show');
+}
+document.getElementById('snapimg').addEventListener('click', function () { openShot(this.src); });
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeShot(); });
+
+setInterval(refresh, 2000);
+refresh();
+
+/* ===== 品种 / 阶段切换（调试用；3D 模块先加载才行） ===== */
+(function () {
+  const STAGES = ['幼苗', '成株', '开花'];
+  let curKey = null, curStage = 1;
+
+  function paint() {
+    const t3 = window.twin3d;
+    if (!t3 || !t3.speciesList) return false;
+    const list = t3.speciesList;
+
+    const spBox = document.getElementById('splist');
+    if (!spBox.dataset.done) {
+      spBox.dataset.done = '1';
+      spBox.innerHTML = list.map(function (s) {
+        return '<button class="ghost sp" data-k="' + s.key + '">' + s.label + '</button>';
+      }).join('');
+      spBox.addEventListener('click', function (e) {
+        const b = e.target.closest('.sp');
+        if (!b) return;
+        curKey = b.dataset.k;
+        window.twin3d.setSpecies(curKey, curStage);
+        sync();
+      });
+    }
+
+    const stBox = document.getElementById('stglist');
+    if (!stBox.dataset.done) {
+      stBox.dataset.done = '1';
+      stBox.innerHTML = STAGES.map(function (n, i) {
+        return '<button class="ghost st" data-i="' + i + '">' + n + '</button>';
+      }).join('');
+      stBox.addEventListener('click', function (e) {
+        const b = e.target.closest('.st');
+        if (!b) return;
+        curStage = Number(b.dataset.i);
+        window.twin3d.setSpecies(curKey || 'tomato', curStage);
+        sync();
+      });
+    }
+    return true;
+  }
+
+  function sync() {
+    const t3 = window.twin3d;
+    if (!t3 || !t3.getSpecies) return;
+    const g = t3.getSpecies();
+    if (!curKey) curKey = g.key;
+    document.querySelectorAll('.sp').forEach(function (b) {
+      b.style.borderColor = b.dataset.k === g.key ? 'var(--green)' : '';
+      b.style.color = b.dataset.k === g.key ? 'var(--green-deep)' : '';
+      b.style.fontWeight = b.dataset.k === g.key ? '700' : '';
+    });
+    document.querySelectorAll('.st').forEach(function (b) {
+      b.style.borderColor = Number(b.dataset.i) === g.stage ? 'var(--green)' : '';
+      b.style.color = Number(b.dataset.i) === g.stage ? 'var(--green-deep)' : '';
+      b.style.fontWeight = Number(b.dataset.i) === g.stage ? '700' : '';
+    });
+    const sp = (t3.speciesList || []).find(function (x) { return x.key === g.key; });
+    document.getElementById('spname').textContent =
+      (sp ? sp.label : g.key) + ' · ' + STAGES[g.stage];
+  }
+
+  /* 3D 模块是 defer 的，轮询等它就绪 */
+  let tries = 0;
+  const timer = setInterval(function () {
+    if (paint()) { sync(); clearInterval(timer); }
+    else if (++tries > 60) clearInterval(timer);
+  }, 100);
+
+  /* ---- 天气切换（调试；能用就自动拉真实天气）---- */
+  const WX = [['sun', '晴'], ['cloud', '多云'], ['rain', '雨'], ['snow', '雪']];
+  let curWx = 'sun';
+  const wxBox = document.getElementById('wxlist');
+  wxBox.innerHTML = WX.map(function (w) {
+    return '<button class="ghost wx" data-w="' + w[0] + '">' + w[1] + '</button>';
+  }).join('');
+  function syncWx() {
+    wxBox.querySelectorAll('.wx').forEach(function (b) {
+      const on = b.dataset.w === curWx;
+      b.style.borderColor = on ? 'var(--green)' : '';
+      b.style.color = on ? 'var(--green-deep)' : '';
+      b.style.fontWeight = on ? '700' : '';
+    });
+  }
+  wxBox.addEventListener('click', function (e) {
+    const b = e.target.closest('.wx');
+    if (!b) return;
+    curWx = b.dataset.w;
+    if (window.twin3d && window.twin3d.setWeather) window.twin3d.setWeather(curWx);
+    document.getElementById('wxinfo').textContent = '天气：手动（' + b.textContent + '）';
+    syncWx();
+  });
+  syncWx();
+
+  /* ---- 季节切换：默认按当前月份自动 ---- */
+  const SEA = [['spring', '春'], ['summer', '夏'], ['autumn', '秋'], ['winter', '冬']];
+  let curSeason = null;
+  const seBox = document.getElementById('sealist');
+  seBox.innerHTML = SEA.map(function (s) {
+    return '<button class="ghost se" data-s="' + s[0] + '">' + s[1] + '</button>';
+  }).join('');
+  function syncSeason() {
+    seBox.querySelectorAll('.se').forEach(function (b) {
+      const on = b.dataset.s === curSeason;
+      b.style.borderColor = on ? 'var(--green)' : '';
+      b.style.color = on ? 'var(--green-deep)' : '';
+      b.style.fontWeight = on ? '700' : '';
+    });
+  }
+  seBox.addEventListener('click', function (e) {
+    const b = e.target.closest('.se');
+    if (!b) return;
+    curSeason = b.dataset.s;
+    if (window.twin3d && window.twin3d.setSeason) window.twin3d.setSeason(curSeason);
+    syncSeason();
+  });
+  (function autoSeason() {
+    const m = new Date().getMonth();
+    curSeason = (m >= 2 && m <= 4) ? 'spring' : (m >= 5 && m <= 7) ? 'summer'
+              : (m >= 8 && m <= 10) ? 'autumn' : 'winter';
+    if (window.twin3d && window.twin3d.setSeason) window.twin3d.setSeason(curSeason);
+    syncSeason();
+  })();
+
+  /* ---- 真实天气：Open-Meteo（免费、不要 key）。没外网就保持手动。 ---- */
+  const WX_LAT = 36.65, WX_LON = 117.12;   /* 济南；换城市改这两行 */
+  const WX_CITY = '济南';
+  const WX_DESC = { 0: '晴', 1: '晴间多云', 2: '多云', 3: '阴',
+                    45: '雾', 48: '雾凇', 51: '小毛雨', 53: '毛雨', 55: '大毛雨',
+                    61: '小雨', 63: '中雨', 65: '大雨', 66: '冻雨', 67: '冻雨',
+                    71: '小雪', 73: '中雪', 75: '大雪', 77: '雪粒',
+                    80: '阵雨', 81: '强阵雨', 82: '暴阵雨', 85: '阵雪', 86: '强阵雪',
+                    95: '雷阵雨', 96: '雷阵雨伴冰雹', 99: '强雷暴' };
+  function codeToWx(c) {
+    if (c >= 71 && c <= 77 || c >= 85 && c <= 86) return 'snow';
+    if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82) || c >= 95) return 'rain';
+    if (c >= 45 && c <= 48) return 'cloud';
+    if (c >= 1 && c <= 3) return 'cloud';
+    return 'sun';
+  }
+  async function pullWeather() {
+    const info = document.getElementById('wxinfo');
+    try {
+      const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + WX_LAT +
+                  '&longitude=' + WX_LON + '&current=temperature_2m,weather_code&timezone=auto';
+      const r = await fetch(url, { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      const code = j.current.weather_code;
+      const temp = j.current.temperature_2m;
+      const w = codeToWx(code);
+      curWx = w;
+      if (window.twin3d && window.twin3d.setWeather) window.twin3d.setWeather(w);
+      if (window.twin3d && window.twin3d.setLiveWeather) window.twin3d.setLiveWeather(w, temp, WX_DESC[code] || '');
+      info.textContent = '天气：' + (WX_DESC[code] || w) + ' · ' + Math.round(temp) + '°C · ' + WX_CITY + '（实时）';
+      syncWx();
+    } catch (e) {
+      info.textContent = '天气：手动（浏览器拿不到外网，本地控制不受影响）';
+    }
+  }
+  pullWeather();
+  setInterval(pullWeather, 20 * 60 * 1000);
+})();
+
+/* 3D 起不来时说明原因 */
+(function () {
+  window.addEventListener('error', function (e) {
+    const f = document.getElementById('twinfallback');
+    if (!f || !f.isConnected) return;
+    if (e.target && e.target.tagName === 'SCRIPT') {
+      f.innerHTML = '<b>3D 脚本加载失败</b><br>' + (e.target.src || '') +
+        '<br>若地址是 file://，浏览器会拦掉 ES module，请用 serve.bat';
+    } else if (e.message) {
+      f.innerHTML = '<b>3D 运行出错</b><br>' + e.message;
+    }
+  }, true);
+  setTimeout(function () {
+    const f = document.getElementById('twinfallback');
+    if (!f || !f.isConnected) return;
+    if (location.protocol === 'file:') {
+      f.innerHTML = '<b>需要用本地服务器</b><br>双击 <code>web/serve.bat</code>，' +
+        '再访问 http://localhost:5173';
+      return;
+    }
+    fetch('./vendor/three/three.module.js', { method: 'HEAD', cache: 'no-store' })
+      .then(function (r) {
+        const ct = r.headers.get('content-type') || '';
+        if (!/javascript/i.test(ct)) {
+          f.innerHTML = '<b>服务器 MIME 不对</b><br>three.module.js 返回的是 <code>' + ct +
+            '</code><br>浏览器拒绝执行。请用 <code>serve.bat</code>，不要用 python -m http.server';
+        } else {
+          f.innerHTML = '<b>3D 没启动</b><br>依赖可访问（' + ct + '），' +
+            '按 F12 看 Console 的第一条红字';
+        }
+      })
+      .catch(function () {
+        f.innerHTML = '<b>取不到 three.js</b><br>检查 web/vendor/three/ 是否存在';
+      });
+  }, 8000);
+})();
+</script>
+
+<!-- ================== 3D 场景 ================== -->
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+(function () {
+  const stage = document.getElementById('stage');
+  if (!stage) return;
+
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  } catch (e) {
+    const f = document.getElementById('twinfallback');
+    if (f) f.innerHTML = '<b>这个浏览器没开 WebGL</b><br>地址栏输入 edge://gpu 查看，' +
+      '设置→系统和性能→打开「使用图形加速」';
+    return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  if ('outputColorSpace' in renderer) renderer.outputColorSpace = THREE.SRGBColorSpace;
+  stage.appendChild(renderer.domElement);
+
+  /* 兜底提示先留着，等第一帧真渲染出来再撤 —— 万一后面哪步抛异常，
+   * 用户还能在页面上看到错误，而不是对着空白发呆。 */
+  let firstFrame = false;
+
+  const scene = new THREE.Scene();
+
+  /* 舱体的"是否就绪"标记必须在这里先声明：
+   * buildPlant() 会在舱体代码之前运行，它会调用 syncPod()，
+   * 而 syncPod 要读这两个变量。若在下面用 let 声明会触发 TDZ
+   * （Cannot access before initialization），整个模块直接挂掉。 */
+  let podReady = false;
+  let pendingPlantH = 1.0;
+
+  /* ---------- 天空：canvas 渐变贴图 ---------- */
+  function skyTexture(top, bottom) {
+    const c = document.createElement('canvas');
+    c.width = 4; c.height = 256;
+    const x = c.getContext('2d');
+    const g = x.createLinearGradient(0, 0, 0, 256);
+    g.addColorStop(0, top); g.addColorStop(1, bottom);
+    x.fillStyle = g; x.fillRect(0, 0, 4, 256);
+    const t = new THREE.CanvasTexture(c);
+    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+  const SKY = {
+    0: ['#1e3242', '#0d1a22'],   /* 夜 */
+    1: ['#fdf3e3', '#dfe9d6'],   /* 日出 */
+    2: ['#f2f8f0', '#cddccf'],   /* 白天 */
+    3: ['#fbe9d6', '#e3d9c8']    /* 日落 */
+  };
+  let skyNow = -1;
+  let skyKey = '';
+  function setSky(phase, w, se) {
+    const wk = phase + '|' + w + '|' + se;
+    if (wk === skyKey) return;
+    skyKey = wk;
+    skyNow = phase;
+    const sea = SEASON[se] || SEASON.summer;
+    let c = (phase === 1) ? ['#fdf3e3', '#dfe9d6']
+          : (phase === 3) ? ['#fbe9d6', '#e3d9c8']
+          : (phase === 2) ? sea.sky
+          : sea.sky;                    /* 夜由下面的 weather 分支压暗 */
+    if (phase === 0) c = ['#1e3242', '#0d1a22'];
+    if (w === 'rain') {
+      c = phase === 0 ? ['#243642', '#141f26'] : ['#dbe6e8', '#b9c8c8'];
+    } else if (w === 'snow') {
+      c = phase === 0 ? ['#2a3440', '#182028'] : ['#f2f6fa', '#dbe4ec'];
+    } else if (w === 'cloud') {
+      c = phase === 0 ? ['#22333c', '#101a20'] : ['#eef2ef', '#cfdad5'];
+    }
+    scene.background = skyTexture(c[0], c[1]);
+    ground.material.color.setHex(
+      phase === 0 ? 0x9fb0a6 : (w === 'rain' || w === 'snow' ? 0xd8e4e2 : sea.ground)
+    );
+    hemi.intensity = phase === 0 ? 0.5 : (w === 'rain' || w === 'snow' ? 0.62 : 0.85);
+  }
+
+  /* ---------- 相机 ---------- */
+  const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+  camera.position.set(1.55, 1.62, 3.15);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.target.set(0, 1.00, 0);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.06;
+  controls.enablePan = false;
+  controls.minDistance = 2.2;
+  controls.maxDistance = 6.5;
+  controls.minPolarAngle = 0.35;
+  controls.maxPolarAngle = Math.PI / 2 - 0.05;
+  controls.rotateSpeed = 0.7;
+  controls.zoomSpeed = 0.7;
+  controls.update();
+
+  /* ---------- 光 ---------- */
+  const hemi = new THREE.HemisphereLight(0xffffff, 0xbfd0c4, 0.85);
+  scene.add(hemi);
+
+  const key = new THREE.DirectionalLight(0xfff3e0, 2.0);
+  key.position.set(3.2, 5.5, 2.6);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 14;
+  key.shadow.camera.left = -3.2;
+  key.shadow.camera.right = 3.2;
+  key.shadow.camera.top = 4;
+  key.shadow.camera.bottom = -1;
+  key.shadow.bias = -0.0009;
+  key.shadow.radius = 3;
+  scene.add(key);
+
+  const rim = new THREE.DirectionalLight(0xd8e8ff, 0.55);
+  rim.position.set(-3.5, 2.4, -3.2);
+  scene.add(rim);
+
+  /* ---------- 地面 ---------- */
+  const ground = new THREE.Mesh(
+    new THREE.CircleGeometry(9, 40),
+    new THREE.MeshStandardMaterial({ color: 0xe8f1ec, roughness: 1, metalness: 0 })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  /* 地面网格：科技感的"底"，只是淡淡的，别抢主体 */
+  const grid = new THREE.GridHelper(18, 36, 0xc7dbd1, 0xd7e6de);
+  grid.position.y = 0.004;
+  grid.material.transparent = true;
+  grid.material.opacity = 0.42;
+  scene.add(grid);
+
+  /* ---------- 温室一角：矮木几 + 陪衬花盆 ----------
+   * 背景墙被判定为丑，去掉墙和窗；改成地面上的家具，同样填掉空旷。 */
+  const bg = new THREE.Group();
+  scene.add(bg);
+
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0xc9a582, roughness: 0.86, flatShading: true });
+  const soilMat2 = new THREE.MeshStandardMaterial({ color: 0x4b3523, roughness: 1, flatShading: true });
+
+  const tableTop = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.09, 0.95), woodMat);
+  tableTop.position.set(-2.05, 0.50, -0.35);
+  tableTop.castShadow = true;
+  tableTop.receiveShadow = true;
+  bg.add(tableTop);
+
+  const shelfLow = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.06, 0.8), woodMat);
+  shelfLow.position.set(-2.05, 0.16, -0.35);
+  shelfLow.castShadow = true;
+  shelfLow.receiveShadow = true;
+  bg.add(shelfLow);
+
+  [[-2.88, -0.74], [-1.22, -0.74], [-2.88, 0.03], [-1.22, 0.03]].forEach(function (pt) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.50, 0.085), woodMat);
+    leg.position.set(pt[0], 0.25, pt[1]);
+    leg.castShadow = true;
+    bg.add(leg);
+  });
+
+  [[-2.56, 0.14, -0.48], [-1.63, 0.11, -0.24]].forEach(function (pt) {
+    const pr = pt[1];
+    const miniPot = new THREE.Mesh(
+      new THREE.CylinderGeometry(pr, pr * 0.78, pr * 1.15, 10),
+      new THREE.MeshStandardMaterial({ color: 0xbf7c53, roughness: 0.9, flatShading: true })
+    );
+    miniPot.position.set(pt[0], 0.545 + pr * 0.57, pt[2]);
+    miniPot.castShadow = true;
+    bg.add(miniPot);
+
+    const miniSoil = new THREE.Mesh(new THREE.CircleGeometry(pr * 0.9, 10), soilMat2);
+    miniSoil.rotation.x = -Math.PI / 2;
+    miniSoil.position.set(pt[0], 0.545 + pr * 1.145, pt[2]);
+    bg.add(miniSoil);
+
+    const bush = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(pr * 1.32, 0),
+      new THREE.MeshStandardMaterial({ color: 0x63a970, roughness: 0.82, flatShading: true })
+    );
+    bush.position.set(pt[0], 0.545 + pr * 1.75, pt[2]);
+    bush.castShadow = true;
+    bg.add(bush);
+  });
+
+
+  /* ---------- 花盆（Lathe 成型；低面数 + flatShading = low-poly 面片感）---------- */
+  const potMat = new THREE.MeshStandardMaterial({
+    color: 0xc8734a, roughness: 0.86, metalness: 0.0, flatShading: true
+  });
+
+  const pts = [
+    new THREE.Vector2(0.00, 0.00),
+    new THREE.Vector2(0.40, 0.00),
+    new THREE.Vector2(0.435, 0.035),
+    new THREE.Vector2(0.45, 0.09),
+    new THREE.Vector2(0.545, 0.72),
+    new THREE.Vector2(0.60, 0.78),
+    new THREE.Vector2(0.655, 0.80),
+    new THREE.Vector2(0.665, 0.90),
+    new THREE.Vector2(0.655, 0.94),
+    new THREE.Vector2(0.585, 0.94),
+    new THREE.Vector2(0.55, 0.90),
+    new THREE.Vector2(0.53, 0.84)
+  ];
+  const pot = new THREE.Mesh(new THREE.LatheGeometry(pts, 24), potMat);
+  pot.castShadow = true;
+  pot.receiveShadow = true;
+  scene.add(pot);
+
+  /* 托盘（盆下面那圈）：经典陶盆缺了它就少一半味道 */
+  const saucerMat = new THREE.MeshStandardMaterial({
+    color: 0xb46743, roughness: 0.9, flatShading: true
+  });
+  const saucer = new THREE.Mesh(new THREE.CylinderGeometry(0.70, 0.62, 0.07, 24), saucerMat);
+  saucer.position.y = 0.035;
+  saucer.receiveShadow = true;
+  saucer.castShadow = true;
+  scene.add(saucer);
+
+  /* 土面 */
+  const soilMat = new THREE.MeshStandardMaterial({ color: 0x4b3523, roughness: 1, flatShading: true });
+  const soil = new THREE.Mesh(new THREE.CircleGeometry(0.545, 20), soilMat);
+  soil.rotation.x = -Math.PI / 2;
+  soil.position.y = 0.90;
+  soil.receiveShadow = true;
+  scene.add(soil);
+
+  /* 盆上的表情 */
+  const ink = new THREE.MeshStandardMaterial({ color: 0x33210f, roughness: 0.55, flatShading: true });
+  const eyeGeo = new THREE.SphereGeometry(0.042, 10, 8);
+  const eyeL = new THREE.Mesh(eyeGeo, ink);
+  const eyeR = new THREE.Mesh(eyeGeo, ink);
+  eyeL.position.set(-0.135, 0.46, 0.50);
+  eyeR.position.set(0.135, 0.46, 0.50);
+  scene.add(eyeL, eyeR);
+
+  const mouth = new THREE.Mesh(
+    new THREE.TorusGeometry(0.085, 0.016, 8, 24, Math.PI),
+    ink
+  );
+  mouth.position.set(0, 0.36, 0.51);
+  mouth.rotation.z = Math.PI;
+  scene.add(mouth);
+
+  const blushMat = new THREE.MeshStandardMaterial({
+    color: 0xe98a6c, roughness: 0.9, transparent: true, opacity: 0.75
+  });
+  const blushGeo = new THREE.CircleGeometry(0.05, 20);
+  const blushL = new THREE.Mesh(blushGeo, blushMat);
+  blushL.position.set(-0.245, 0.395, 0.475);
+  blushL.rotation.y = -0.35;
+  const blushR = blushL.clone();
+  blushR.position.x = 0.245;
+  blushR.rotation.y = 0.35;
+  scene.add(blushL, blushR);
+
+  /* ================= 品种库（数据驱动） =================
+   * 每个品种只是一份参数：盆 + 叶形 + 株型。
+   * 摄像头以后识别出品种 → 往这里查表 → 同一个 builder 出模型。
+   * stage: 0 幼苗 / 1 成株 / 2 开花结果（只插值参数，不加新几何） */
+  const SPECIES = {
+    succulent: {
+      label: '多肉',
+      kind: 'rosette',
+      pot: { color: 0xd9b9a3, rim: 0xcfa992, h: 0.60, top: 0.56 },
+      leaf: { shape: 'round', len: 0.34, wid: 0.26, cup: 0.20,
+              colors: [0x93c6a1, 0x7fb28e, 0xa3d3b0] },
+      rings: [ { n: 9, y: 0.00, tilt: -1.20, s: 1.00 },
+               { n: 7, y: 0.05, tilt: -0.85, s: 0.80 },
+               { n: 5, y: 0.10, tilt: -0.48, s: 0.58 } ],
+      height: 0.55, grow: 0.55, flower: 0xf2b6c6
+    },
+    mint: {
+      label: '薄荷',
+      kind: 'stem',
+      pot: { color: 0xc8734a, rim: 0xbb6741, h: 0.72, top: 0.52 },
+      leaf: { shape: 'ovate', len: 0.24, wid: 0.15, cup: 0.16,
+              colors: [0x5fbe74, 0x47a862, 0x6ac97f] },
+      stems: 3, nodes: 5, spread: 0.16,
+      height: 0.98, grow: 0.62, flower: 0xd9d2f0
+    },
+    tomato: {
+      label: '番茄',
+      kind: 'stem',
+      pot: { color: 0xb5674a, rim: 0xaa5c40, h: 0.82, top: 0.54 },
+      leaf: { shape: 'lobed', len: 0.30, wid: 0.24, cup: 0.10,
+              colors: [0x4a9a5e, 0x3d8a52, 0x57a86a] },
+      stems: 1, nodes: 7, spread: 0.02,
+      height: 1.42, grow: 0.70, flower: 0xf2d24b, fruit: 0xd8462f
+    }
+  };
+
+  /* ---- 叶形（参数化贝塞尔轮廓）---- */
+  function leafShapeGeo(kind) {
+    const s = new THREE.Shape();
+    if (kind === 'round') {
+      /* 多肉：厚实的圆叶 */
+      s.moveTo(0, 0);
+      s.bezierCurveTo(0.14, 0.30, 0.44, 0.30, 0.52, 0.04);
+      s.bezierCurveTo(0.44, -0.24, 0.14, -0.24, 0, 0);
+    } else if (kind === 'lobed') {
+      /* 番茄：复叶，边缘带齿 */
+      s.moveTo(0, 0);
+      s.bezierCurveTo(0.10, 0.20, 0.20, 0.26, 0.30, 0.22);
+      s.lineTo(0.34, 0.13);
+      s.lineTo(0.44, 0.15);
+      s.lineTo(0.46, 0.04);
+      s.lineTo(0.56, 0.02);
+      s.lineTo(0.46, -0.06);
+      s.lineTo(0.42, -0.16);
+      s.lineTo(0.30, -0.14);
+      s.lineTo(0.24, -0.22);
+      s.bezierCurveTo(0.14, -0.18, 0.06, -0.10, 0, 0);
+    } else {
+      /* 薄荷：卵形 + 尖头 */
+      s.moveTo(0, 0);
+      s.bezierCurveTo(0.08, 0.20, 0.26, 0.24, 0.40, 0.10);
+      s.bezierCurveTo(0.44, 0.04, 0.44, 0.00, 0.46, -0.02);
+      s.bezierCurveTo(0.34, -0.20, 0.12, -0.18, 0, 0);
+    }
+    const g = new THREE.ShapeGeometry(s, 14);
+    /* 沿长度方向卷一下，避免死板的平片 */
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i);
+      p.setZ(i, -0.18 * x * x);
+    }
+    g.computeVertexNormals();
+    return g;
+  }
+
+  const GEO_CACHE = {};
+  function leafGeoOf(kind) {
+    if (!GEO_CACHE[kind]) GEO_CACHE[kind] = leafShapeGeo(kind);
+    return GEO_CACHE[kind];
+  }
+
+  /* ---- 植物容器 ---- */
+  const plant = new THREE.Group();
+  plant.position.y = 0.90;
+  scene.add(plant);
+
+  let leaves = [];          /* 动画用：{pivot, tilt, base, phase} */
+  let leafMats = [];        /* 变色用 */
+  let extras = [];          /* 花 / 果 */
+  let curSpecies = 'tomato';
+  let curStage = 1;
+  let weather = 'sun';      /* sun | cloud | rain | snow，调试可切，也能被真实天气覆盖 */
+  let season = 'summer';    /* spring | summer | autumn | winter */
+  let wxLive = false;       /* 是否拿到了真实天气 */
+
+  function clearPlant() {
+    while (plant.children.length) {
+      const c = plant.children.pop();
+      plant.remove(c);
+      if (c.geometry && !Object.values(GEO_CACHE).includes(c.geometry)) c.geometry.dispose();
+    }
+    leaves = [];
+    leafMats = [];
+    extras = [];
+  }
+
+  /* 阶段 → 缩放（只插值，不换几何） */
+  function stageScale(stage) {
+    return stage === 0 ? 0.58 : (stage === 2 ? 1.12 : 1.0);
+  }
+
+  function buildPlant(key, stage) {
+    const sp = SPECIES[key] || SPECIES.mint;
+    curSpecies = key;
+    curStage = stage;
+    clearPlant();
+
+    const grow = stageScale(stage);
+    const H = sp.height * grow;
+
+    /* 盆：几何不变，只换陶土色（不同品种的盆径差异留到以后） */
+    potMat.color.setHex(sp.pot.color);
+
+    /* 材质（每株一组，方便按温度改色）—— 本色由"品种 × 季节"决定 */
+    const sea = SEASON[season] || SEASON.summer;
+    const seaA = new THREE.Color(sea.leaf);
+    const seaB = new THREE.Color(sea.leaf2);
+    leafMats = sp.leaf.colors.map(function (c) {
+      const m = new THREE.MeshStandardMaterial({
+        color: c, roughness: 0.66, side: THREE.DoubleSide, flatShading: true
+      });
+      /* 品种底色往季节色偏 55%，既有品种特征又有季节感 */
+      const base = new THREE.Color(c).lerp(seaA, 0.55);
+      if (m.userData) m.userData.base = base;
+      m.color.copy(base);
+      return m;
+    });
+    const stemMat = new THREE.MeshStandardMaterial({
+      color: sp.kind === 'rosette' ? 0x7fae8c : 0x4a9a5e,
+      roughness: 0.74, flatShading: true
+    });
+    const geo = leafGeoOf(sp.leaf.shape);
+    const leafBoost = sp.leaf.len / 0.45;
+    const extra = stage === 2 ? 1 : 0;   /* 开花/结果 */
+
+    if (sp.kind === 'rosette') {
+      /* ---- 多肉：莲座，无茎 ---- */
+      sp.rings.forEach(function (ring, ri) {
+        const n = Math.max(3, Math.round(ring.n * (stage === 0 ? 0.6 : (stage === 2 ? 1.15 : 1))));
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * Math.PI * 2 + ri * 0.42;
+          const pivot = new THREE.Group();
+          pivot.position.y = ring.y * grow;
+          pivot.rotation.y = a;
+          const tiltG = new THREE.Group();
+          tiltG.rotation.z = ring.tilt;
+          const mesh = new THREE.Mesh(geo, leafMats[(i + ri) % leafMats.length]);
+          mesh.scale.setScalar(ring.s * leafBoost * grow);
+          mesh.castShadow = true;
+          tiltG.add(mesh);
+          pivot.add(tiltG);
+          plant.add(pivot);
+          leaves.push({ pivot: pivot, tilt: tiltG, base: ring.tilt, phase: i * 0.7 + ri });
+        }
+      });
+    } else {
+      /* ---- 有茎：薄荷（多株）/ 番茄（单株）---- */
+      for (let s = 0; s < sp.stems; s++) {
+        const ang = (s / Math.max(1, sp.stems)) * Math.PI * 2;
+        const off = new THREE.Vector3(
+          Math.cos(ang) * sp.spread, 0, Math.sin(ang) * sp.spread
+        );
+        const sh = H * (sp.stems > 1 ? (0.86 + 0.14 * Math.cos(s * 1.7)) : 1);
+
+        const stem = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.044 * grow, 0.064 * grow, sh, 6), stemMat
+        );
+        stem.position.set(off.x, sh / 2, off.z);
+        stem.castShadow = true;
+        plant.add(stem);
+
+        const nodes = Math.max(2, Math.round(sp.nodes * (stage === 0 ? 0.55 : 1)));
+        for (let k = 1; k <= nodes; k++) {
+          const t = k / (nodes + 1);
+          const y = sh * t;
+          /* 每节对生两片 */
+          for (let side = 0; side < 2; side++) {
+            const pivot = new THREE.Group();
+            pivot.position.set(off.x, y, off.z);
+            pivot.rotation.y = ang + k * 1.15 + side * Math.PI;
+            const tiltG = new THREE.Group();
+            tiltG.rotation.z = -0.26 - 0.30 * (1 - t);
+            const mesh = new THREE.Mesh(geo, leafMats[(k + side) % leafMats.length]);
+            const sc = leafBoost * grow * (0.72 + 0.42 * (1 - t));
+            mesh.scale.setScalar(sc);
+            mesh.castShadow = true;
+            tiltG.add(mesh);
+            pivot.add(tiltG);
+            plant.add(pivot);
+            leaves.push({
+              pivot: pivot, tilt: tiltG,
+              base: tiltG.rotation.z, phase: k * 0.8 + side * 0.4 + s
+            });
+          }
+        }
+
+        /* 番茄：成株挂果；薄荷：顶端开花 */
+        if (extra) {
+          if (sp.fruit && s === 0) {
+            for (let f = 0; f < 3; f++) {
+              const fruit = new THREE.Mesh(
+                new THREE.SphereGeometry(0.075, 10, 8),
+                new THREE.MeshStandardMaterial({
+                  color: sp.fruit, roughness: 0.45, flatShading: true
+                })
+              );
+              fruit.position.set(
+                off.x + Math.cos(f * 2.1) * 0.16, sh * (0.45 + f * 0.13),
+                off.z + Math.sin(f * 2.1) * 0.16
+              );
+              fruit.castShadow = true;
+              plant.add(fruit);
+              extras.push(fruit);
+            }
+          } else if (sp.flower && s === 0) {
+            for (let f = 0; f < 4; f++) {
+              const bud = new THREE.Mesh(
+                new THREE.SphereGeometry(0.032, 8, 6),
+                new THREE.MeshStandardMaterial({
+                  color: sp.flower, roughness: 0.6, flatShading: true
+                })
+              );
+              bud.position.set(off.x + Math.cos(f) * 0.06, sh + 0.03, off.z + Math.sin(f) * 0.06);
+              plant.add(bud);
+              extras.push(bud);
+            }
+          }
+        }
+      }
+    }
+    /* 告诉舱体这次植物有多高（含叶片余量），罩子必须比它高 */
+    announceHeight(H + 0.30);
+  }
+
+  window.twin3d = window.twin3d || {};
+  window.twin3d.setSpecies = function (key, stage) {
+    buildPlant(key, typeof stage === 'number' ? stage : curStage);
+  };
+  window.twin3d.speciesList = Object.keys(SPECIES).map(function (k) {
+    return { key: k, label: SPECIES[k].label };
+  });
+  window.twin3d.getSpecies = function () { return { key: curSpecies, stage: curStage }; };
+
+  /* 按下浇水立刻喷水，不等轮询 */
+  let burstUntil = 0;
+  window.twin3d.pumpBurst = function (sec) {
+    burstUntil = Date.now() + (Number(sec) || 5) * 1000;
+  };
+  window.twin3d.setWeather = function (w) { weather = w; };
+  window.twin3d.getWeather = function () { return weather; };
+  window.twin3d.setSeason = function (s) { season = s; };
+  window.twin3d.setLiveWeather = function (w, temp, desc) {
+    weather = w;
+    wxLive = true;
+    wxInfo = (desc || '') + (typeof temp === 'number' ? ' · ' + Math.round(temp) + '°C' : '');
+  };
+  let wxInfo = '手动';
+
+  /* 四季调色：同一株植物在春天嫩、夏天深、秋天黄、冬天发灰 */
+  const SEASON = {
+    spring: { leaf: 0x74c47c, leaf2: 0x8fd694, ground: 0xecf6e8, sky: ['#eaf8e8', '#cfe4cf'], light: 0xfff3da, prop: 'petal' },
+    summer: { leaf: 0x3f9e50, leaf2: 0x58b566, ground: 0xe4f2e2, sky: ['#e8f6ee', '#c6dfc9'], light: 0xfff7dd, prop: 'haze' },
+    autumn: { leaf: 0xa8973f, leaf2: 0xc2a94e, ground: 0xf3e8d6, sky: ['#fdf1e0', '#e6d6bf'], light: 0xffd9a0, prop: 'fall' },
+    winter: { leaf: 0x6f8f78, leaf2: 0x86a08c, ground: 0xf2f6f8, sky: ['#eef3f7', '#d3dde6'], light: 0xdfeaff, prop: 'snow' }
+  };
+  function seasonOfMonth(m) {
+    if (m >= 2 && m <= 4) return 'spring';
+    if (m >= 5 && m <= 7) return 'summer';
+    if (m >= 8 && m <= 10) return 'autumn';
+    return 'winter';
+  }
+
+  /* 通知舱体：植物多高，罩子就得比它高。
+   * syncPod 是后面才定义的函数声明（会提升），此处可安全调用。 */
+  function announceHeight(h) {
+    if (typeof syncPod === 'function') syncPod(h);
+  }
+
+  buildPlant('tomato', 1);
+
+
+  /* ---------- 智能植物舱（capsule） ----------
+   * 罩子高度由植物高度决定（syncPod），保证玻璃永远比植物高。
+   * 静态：平台 + 底座发光环；动态：立柱 / 顶盖 / 灯环 / 玻璃 */
+  const steel = new THREE.MeshStandardMaterial({
+    color: 0xe2e9e4, roughness: 0.34, metalness: 0.5, flatShading: true
+  });
+  const steelDark = new THREE.MeshStandardMaterial({
+    color: 0x8f9d97, roughness: 0.42, metalness: 0.55, flatShading: true
+  });
+
+  const podStatic = new THREE.Group();
+  scene.add(podStatic);
+
+  const platform = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.55, 1.60, 0.09, 48), steelDark
+  );
+  platform.position.y = 0.045;
+  platform.receiveShadow = true;
+  platform.castShadow = true;
+  podStatic.add(platform);
+
+  const ringMat = new THREE.MeshStandardMaterial({
+    color: 0xcdeee2, emissive: 0x2fbf95, emissiveIntensity: 0.9, roughness: 0.45
+  });
+  [1.34, 1.10].forEach(function (r, i) {
+    const rg = new THREE.Mesh(new THREE.TorusGeometry(r, i ? 0.008 : 0.014, 5, 64), ringMat);
+    rg.rotation.x = -Math.PI / 2;
+    rg.position.y = 0.093;
+    podStatic.add(rg);
+  });
+
+  const baseRing = new THREE.Mesh(new THREE.CylinderGeometry(0.96, 1.00, 0.16, 36), steel);
+  baseRing.position.y = 0.17;
+  baseRing.castShadow = true;
+  baseRing.receiveShadow = true;
+  podStatic.add(baseRing);
+
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0xdcf2e8, transparent: true, opacity: 0.055,
+    roughness: 0.08, metalness: 0, side: THREE.DoubleSide, depthWrite: false
+  });
+  const glowMat = new THREE.MeshStandardMaterial({
+    color: 0xfff6de, emissive: 0xffd479,
+    emissiveIntensity: 0.2, roughness: 0.5, side: THREE.DoubleSide
+  });
+
+  /* AI 状态不再用 3D 小球表示（用户看不懂那是什么东西），
+   * 统一放到右列「AI 管家」卡片里，语义更清楚。 */
+
+  const lampLight = new THREE.PointLight(0xffc978, 0, 6.5, 2);
+  lampLight.position.set(0, 1.9, 0);
+  scene.add(lampLight);
+
+  /* ---------- 动态舱体：植物越高，罩子越高 ---------- */
+  const podDyn = new THREE.Group();
+  scene.add(podDyn);
+
+  let podCapY = 2.4;
+
+  function clearGroup(g) {
+    while (g.children.length) {
+      const c = g.children.pop();
+      g.remove(c);
+      if (c.geometry) c.geometry.dispose();
+    }
+  }
+
+  /* plantH = 从土面算起的植物高度。罩子净高永远 plantH + 0.34。 */
+  function syncPod(plantH) {
+    if (!podReady) { pendingPlantH = plantH; return; }
+
+    const FLOOR = 0.25;                            /* 舱底环顶面 */
+    const inner = Math.max(1.10, plantH + 0.34);   /* 保证比植物高 */
+    const capY = FLOOR + inner + 0.07;
+
+    clearGroup(podDyn);
+
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2 + Math.PI / 4;
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.048, inner, 0.048), steel);
+      rail.position.set(Math.cos(a) * 0.925, FLOOR + inner / 2, Math.sin(a) * 0.925);
+      rail.castShadow = true;
+      podDyn.add(rail);
+    }
+
+    const topCap = new THREE.Mesh(new THREE.CylinderGeometry(0.98, 0.94, 0.13, 36), steel);
+    topCap.position.y = capY;
+    topCap.castShadow = true;
+    podDyn.add(topCap);
+
+    const growRing = new THREE.Mesh(new THREE.TorusGeometry(0.70, 0.036, 8, 48), glowMat);
+    growRing.rotation.x = Math.PI / 2;
+    growRing.position.y = capY - 0.085;
+    podDyn.add(growRing);
+
+    const glass = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.915, 0.915, inner, 40, 1, true), glassMat
+    );
+    glass.position.y = FLOOR + inner / 2;
+    podDyn.add(glass);
+
+    podCapY = capY;
+    lampLight.position.set(0, capY - 0.20, 0);
+
+    /* 舱体变高，相机目标跟着抬，别让高植物跑出画面 */
+    controls.target.y = Math.min(1.5, 0.55 + inner * 0.26);
+    controls.update();
+  }
+
+  podReady = true;
+  syncPod(pendingPlantH);
+
+  /* ---------- 天气：背景景象（晴 / 多云 / 雨）---------- */
+  const sun = new THREE.Mesh(
+    new THREE.SphereGeometry(0.30, 20, 14),
+    new THREE.MeshBasicMaterial({ color: 0xffe6a3, transparent: true, opacity: 0.9 })
+  );
+  sun.position.set(3.6, 4.2, -3.0);
+  scene.add(sun);
+
+  const clouds = new THREE.Group();
+  [[-3.2, 3.9, -3.4, 1.5], [2.4, 4.4, -4.2, 1.2], [4.6, 3.6, -2.0, 0.9]].forEach(function (c) {
+    const puff = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(c[3], 1),
+      new THREE.MeshStandardMaterial({
+        color: 0xf6faf7, roughness: 1, flatShading: true,
+        transparent: true, opacity: 0.95
+      })
+    );
+    puff.position.set(c[0], c[1], c[2]);
+    puff.scale.y = 0.55;
+    clouds.add(puff);
+  });
+  scene.add(clouds);
+
+  /* 雨：线段粒子，只在 rain 时可见 */
+  const RAIN_N = 220;
+  const rainGeo = new THREE.BufferGeometry();
+  const rainPos = new Float32Array(RAIN_N * 6);
+  for (let i = 0; i < RAIN_N; i++) {
+    const x = (Math.random() - 0.5) * 12;
+    const y = Math.random() * 7;
+    const z = (Math.random() - 0.5) * 12;
+    rainPos[i * 6 + 0] = x; rainPos[i * 6 + 1] = y; rainPos[i * 6 + 2] = z;
+    rainPos[i * 6 + 3] = x; rainPos[i * 6 + 4] = y - 0.32; rainPos[i * 6 + 5] = z;
+  }
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+  const rain = new THREE.LineSegments(
+    rainGeo,
+    new THREE.LineBasicMaterial({ color: 0x9fc6d8, transparent: true, opacity: 0.55 })
+  );
+  rain.visible = false;
+  scene.add(rain);
+
+  /* ---------- 风扇：带同心护网的桌面扇 ----------
+   * 放在舱内平台上、盆的右前方（盆底很窄，不会撞），朝向植株。 */
+  const fan = new THREE.Group();
+  fan.position.set(0.52, 0.09, -0.50);   /* 距轴 0.72，盆底半径仅 0.45 */
+  fan.scale.setScalar(0.78);
+  fan.rotation.y = Math.atan2(-0.52, 0.50);   /* +z 朝向盆中心 */
+  scene.add(fan);
+
+  const fanBody = new THREE.MeshStandardMaterial({
+    color: 0xf5f8f4, roughness: 0.5, metalness: 0.08, flatShading: true
+  });
+  const fanDark = new THREE.MeshStandardMaterial({
+    color: 0x7b8b81, roughness: 0.55, metalness: 0.2, flatShading: true
+  });
+
+  const fanBase = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.19, 0.05, 18), fanBody);
+  fanBase.position.y = 0.025;
+  fanBase.castShadow = true;
+  fanBase.receiveShadow = true;
+  fan.add(fanBase);
+
+  const fanNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.24, 8), fanBody);
+  fanNeck.position.y = 0.16;
+  fanNeck.castShadow = true;
+  fan.add(fanNeck);
+
+  const fanHead = new THREE.Group();
+  fanHead.position.y = 0.36;
+  fanHead.rotation.x = -0.12;
+  fan.add(fanHead);
+
+  /* 护网：三圈同心环 */
+  [0.166, 0.114, 0.062].forEach(function (r, i) {
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(r, i === 0 ? 0.015 : 0.008, 5, 22), fanBody
+    );
+    ring.castShadow = i === 0;
+    fanHead.add(ring);
+  });
+  /* 四根辐条 */
+  for (let i = 0; i < 4; i++) {
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.011, 0.011), fanBody);
+    spoke.rotation.z = (i * Math.PI) / 4;
+    fanHead.add(spoke);
+  }
+
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.036, 12), fanDark);
+  hub.rotation.x = Math.PI / 2;
+  fanHead.add(hub);
+
+  /* 扇叶：3 片弯叶 */
+  const bladeShape = new THREE.Shape();
+  bladeShape.moveTo(0.022, 0);
+  bladeShape.bezierCurveTo(0.06, 0.076, 0.145, 0.086, 0.156, 0.010);
+  bladeShape.bezierCurveTo(0.13, -0.056, 0.05, -0.05, 0.022, 0);
+  const bladeGeo = new THREE.ShapeGeometry(bladeShape, 10);
+  const bladeMat = new THREE.MeshStandardMaterial({
+    color: 0xdde8e0, roughness: 0.5, side: THREE.DoubleSide, flatShading: true
+  });
+
+  const blades = new THREE.Group();
+  for (let i = 0; i < 3; i++) {
+    const b = new THREE.Mesh(bladeGeo, bladeMat);
+    b.rotation.z = (i * Math.PI * 2) / 3;
+    const t = new THREE.Group();
+    t.rotation.x = 0.30;
+    t.add(b);
+    blades.add(t);
+  }
+  fanHead.add(blades);
+
+  /* 风线（开着时显示） */
+  const windMat = new THREE.LineBasicMaterial({ color: 0x9fd8b6, transparent: true, opacity: 0 });
+  const windLines = [];
+  for (let i = 0; i < 3; i++) {
+    const g = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(-0.42, 0.05 * (i - 1), 0),
+      new THREE.Vector3(-0.85, 0.12 * (i - 1), 0)
+    ]);
+    const line = new THREE.Line(g, windMat);
+    line.position.set(-0.2, (i - 1) * 0.07, 0);
+    fanHead.add(line);
+    windLines.push(line);
+  }
+
+  /* ---------- 水滴 ---------- */
+  const dropMat = new THREE.MeshStandardMaterial({
+    color: 0x8fd0f5, roughness: 0.15, metalness: 0.05,
+    transparent: true, opacity: 0.92
+  });
+  const dropGeo = new THREE.SphereGeometry(0.028, 6, 5);
+  const drops = [];
+  for (let i = 0; i < 10; i++) {
+    const d = new THREE.Mesh(dropGeo, dropMat);
+    d.visible = false;
+    d.position.set((Math.random() - 0.5) * 0.7, 1.4 + Math.random() * 0.5, (Math.random() - 0.5) * 0.5);
+    scene.add(d);
+    drops.push({ mesh: d, v: 0.9 + Math.random() * 0.6 });
+  }
+  /* 水面涟漪 */
+  const ripple = new THREE.Mesh(
+    new THREE.RingGeometry(0.05, 0.07, 32),
+    new THREE.MeshBasicMaterial({ color: 0x8fd0f5, transparent: true, opacity: 0, side: THREE.DoubleSide })
+  );
+  ripple.rotation.x = -Math.PI / 2;
+  ripple.position.y = 0.905;
+  scene.add(ripple);
+
+  /* ---------- 状态 & 动画 ---------- */
+  const target = {
+    light: 0, fan: false, pump: false, phase: 2, lux: 0,
+    luxOk: false, temp: 22, hum: 50, thr: 0, soil: 0, mood: 0,
+    aiOnline: true
+  };
+  const state = { light: 0, droop: 0, leafCold: 0, leafHot: 0 };
+
+  /* 注意：这里必须"赋属性"而不是整体赋值 window.twin3d = {...}，
+   * 否则会把上面挂的 setSpecies / speciesList / getSpecies 全冲掉（踩过）。 */
+  window.twin3d = window.twin3d || {};
+  window.twin3d.update = function (s) {
+    target.light = Number(s.light) || 0;
+    target.fan = !!s.fan;
+    target.pump = !!s.pump;
+    target.phase = (s.phase >= 0 && s.phase <= 3) ? s.phase : 2;
+    target.lux = Number(s.lux) || 0;
+    target.luxOk = !!s.lux_ok;
+    target.temp = Number(s.temp) || 22;
+    target.thr = Number(s.thr) || 0;
+    target.soil = Number(s.soil) || 0;
+    target.mood = Number(s.mood_idx) || 0;
+    target.aiOnline = s.net !== false;   /* AI 要外网；外网断了球变琥珀色 */
+    ringMat.emissive.setHex(s.net === false ? 0xd98a3a : 0x2fbf95);
+    /* 固件以后下发品种就用它；没下发就保持手动选择 */
+    if (s.species && SPECIES[s.species] && s.species !== curSpecies) {
+      buildPlant(s.species, typeof s.stage === 'number' ? s.stage : curStage);
+    }
+  };
+
+  const MOOD_MOUTH = [
+    [Math.PI, 0.085],      /* 开心：下弧 */
+    [0, 0.085],            /* 渴了：上弧 */
+    [Math.PI, 0.11],       /* 热了：张嘴（放大） */
+    [0, 0.07],             /* 冷了 */
+    [Math.PI / 2, 0.09],   /* 缺光：一条线 */
+    [Math.PI, 0.09]        /* 闷了 */
+  ];
+
+  function resize() {
+    const w = stage.clientWidth || window.innerWidth;
+    const h = stage.clientHeight || window.innerHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    /* 窄屏拉远一点，别把花盆裁掉；宽屏拉近一点，让模型占满中间那列 */
+    const k = w < 700 ? 1.42 : (w < 1200 ? 1.15 : 1.0);
+    camera.position.setLength(3.75 * k);
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize, { passive: true });
+  resize();
+
+  const clock = new THREE.Clock();
+  let t = 0;
+
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05);
+    t += dt;
+
+    setSky(target.phase, weather, season);
+
+
+    /* 天气表现：太阳/云/雨 + 主光强度 */
+    const isRain = weather === 'rain';
+    const isCloud = weather === 'cloud';
+    sun.visible = !isRain && !isCloud && target.phase !== 0;
+    clouds.visible = isCloud || isRain;
+    rain.visible = isRain;
+    if (isRain) {
+      const pos = rainGeo.attributes.position;
+      const arr = pos.array;
+      for (let i = 0; i < RAIN_N; i++) {
+        const dy = 0.075;
+        arr[i * 6 + 1] -= dy; arr[i * 6 + 4] -= dy;
+        if (arr[i * 6 + 1] < 0) {
+          /* 落到地面后从顶上重新开始 */
+          const x = (Math.random() - 0.5) * 12;
+          const z = (Math.random() - 0.5) * 12;
+          arr[i * 6 + 0] = x; arr[i * 6 + 1] = 6.5; arr[i * 6 + 2] = z;
+          arr[i * 6 + 3] = x; arr[i * 6 + 4] = 6.18; arr[i * 6 + 5] = z;
+        }
+      }
+      pos.needsUpdate = true;
+    }
+    if (clouds.visible) {
+      clouds.children.forEach(function (p, i) {
+        p.position.x += dt * (0.06 + i * 0.02);
+        if (p.position.x > 5.5) p.position.x = -5.5;
+      });
+    }
+    const weatherDim = isRain ? 0.55 : (isCloud ? 0.78 : 1);
+    /* 亮度平滑 */
+    state.light += (target.light / 100 - state.light) * Math.min(1, dt * 4);
+    glowMat.emissiveIntensity = 0.15 + state.light * 2.6;
+    lampLight.intensity = state.light * 2.4;
+
+    /* 土壤湿度 → 下垂 */
+    let wantDroop = 0;
+    if (target.thr > 0) {
+      wantDroop = target.soil > target.thr ? 1 : 0;
+    }
+    wantDroop = Math.max(wantDroop, target.mood === 1 ? 1 : 0);
+    state.droop += (wantDroop - state.droop) * Math.min(1, dt * 2.5);
+
+    /* 温度 → 叶色（从各品种本色出发，冷偏青、热偏黄） */
+    const cold = target.temp < 15 ? 1 : 0;
+    const hot = target.temp > 30 ? 1 : 0;
+    state.leafCold += (cold - state.leafCold) * Math.min(1, dt * 2);
+    state.leafHot += (hot - state.leafHot) * Math.min(1, dt * 2);
+    const c1 = new THREE.Color(0x7cc3ac);
+    const c2 = new THREE.Color(0xc0b455);
+    leafMats.forEach(function (m) {
+      m.color.copy(m.userData.base || m.color)
+        .lerp(c1, state.leafCold * 0.75)
+        .lerp(c2, state.leafHot * 0.75);
+    });
+
+    /* 叶子摆动：两层频率叠加，看起来像被风"推"而不是机械摆动 */
+    const windAmp = target.fan ? 0.15 : 0.035;
+    const windFreq = target.fan ? 2.4 : 0.85;
+    leaves.forEach(function (l) {
+      const s1 = Math.sin(t * windFreq + l.phase);
+      const s2 = Math.sin(t * (windFreq * 1.9) + l.phase * 1.7) * 0.35;
+      const sway = (s1 + s2) * windAmp;
+      l.tilt.rotation.z = l.base + sway;
+      l.pivot.rotation.z = sway * 0.45 + state.droop * 0.22;
+      /* 叶片轻微开合，增加"活"的感觉 */
+      l.pivot.rotation.y += Math.sin(t * 0.7 + l.phase) * 0.0006;
+    });
+
+    /* 整株呼吸（很轻微，但静止画面一眼能看出在动） */
+    const breathe = 1 + Math.sin(t * 0.9) * 0.006;
+    plant.scale.set(breathe, breathe * (1 - state.droop * 0.06), breathe);
+
+    /* 风扇 */
+    const fanSpin = target.fan ? 14 : 0;
+    blades.rotation.z += fanSpin * dt;
+    windMat.opacity += ((target.fan ? 0.55 : 0) - windMat.opacity) * Math.min(1, dt * 5);
+
+    /* 表情 */
+    const mm = MOOD_MOUTH[target.mood] || MOOD_MOUTH[0];
+    mouth.rotation.z = mm[0];
+    mouth.scale.setScalar(mm[1] / 0.085);
+
+    /* 水滴 + 涟漪（含按下浇水后的本地爆发窗口） */
+    const pumping = target.pump || Date.now() < burstUntil;
+    drops.forEach(function (d) {
+      if (!pumping) { d.mesh.visible = false; return; }
+      d.mesh.visible = true;
+      d.mesh.position.y -= d.v * dt;
+      if (d.mesh.position.y < 0.95) {
+        d.mesh.position.y = 1.55 + Math.random() * 0.35;
+        d.mesh.position.x = (Math.random() - 0.5) * 0.7;
+        d.mesh.position.z = (Math.random() - 0.5) * 0.5;
+      }
+    });
+    if (pumping) {
+      const k = (t % 1.2) / 1.2;
+      ripple.scale.setScalar(0.6 + k * 1.8);
+      ripple.material.opacity = (1 - k) * 0.5;
+    } else {
+      ripple.material.opacity = 0;
+    }
+
+    /* 太阳/月亮：白天由主光，夜里仰视角度不变但整体压暗 */
+    hemi.intensity = (target.phase === 0 ? 0.45 : 0.85) * weatherDim;
+    key.intensity = (target.phase === 0 ? 0.5 : (target.phase === 1 || target.phase === 3 ? 1.5 : 2.0)) * weatherDim;
+
+    /* AI 在线/离线只影响底座发光环（3D 小球已移除，避免"这是什么"的困惑） */
+    const online = target.aiOnline !== false;
+    ringMat.emissiveIntensity = (online ? 0.9 : 0.28) * (0.8 + 0.2 * Math.sin(t * 2.2));
+
+    controls.update();
+    renderer.render(scene, camera);
+
+    /* 第一帧成功后再撤掉"加载中"占位，出问题就能看见报错 */
+    if (!firstFrame) {
+      firstFrame = true;
+      const f = document.getElementById('twinfallback');
+      if (f) f.remove();
+    }
+  }
+  animate();
+})();
+</script>
+</body>
+</html>
