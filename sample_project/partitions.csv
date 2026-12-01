@@ -1,0 +1,9 @@
+# ESP-IDF Partition Table
+# 板子实测：16MB Flash + 8MB PSRAM（esptool flash_id：Detected flash size: 16MB，
+# Features: Embedded PSRAM 8MB）。factory 给 4MB，其余 ~11MB 留给以后
+# （OTA 双分区 / 网页资源 / 摄像头缓存都从这里划）。
+# 布局：0x9000 nvs → 0xf000 phy_init → 0x10000 factory(4M) → 0x410000 空闲
+# Name,   Type, SubType, Offset,   Size,   Flags
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  4M,

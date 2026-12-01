@@ -1,0 +1,871 @@
+<!DOCTYPE html>
+<html lang="zh-CN" style="color-scheme:light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#f2f6f0">
+<title>花房 · SmartPlant</title>
+<!--
+  设计约束：
+  1. 整份文件被 EMBED_FILES 嵌进固件：只用系统字体，不许任何外部资源/字体/CDN；
+  2. 主题必须是"植物"：纸感浅底、叶绿、陶土红、晨光暖白。不要深色仪表盘；
+  3. 只有一个强调色（植物绿）；陶土色是"材质色"，不算第二个强调色；
+  4. 圆角固定三档：卡片 20 / 控件 14 / 徽章 pill；
+  5. 所有 id 是固件 JSON 的落点，改结构时别动 id。
+-->
+<style>
+  :root {
+    --paper:#f2f6f0;
+    --card:#ffffff;
+    --ink:#1d2b21;
+    --ink2:#5f7266;
+    --ink3:#93a49a;
+    --line:#e4ece4;
+    --green:#2f7d4f;
+    --green-deep:#1f5c39;
+    --green-soft:#e8f2ea;
+    --r-card:20px;
+    --r-ctl:14px;
+    --r-pill:999px;
+    --shadow:0 1px 2px rgb(29 43 33 / .05), 0 10px 30px -14px rgb(29 43 33 / .18);
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html {
+    -webkit-text-size-adjust:100%;
+    /* 全面屏底部留出安全区，否则按钮贴到手势条上 */
+    --sa-b: env(safe-area-inset-bottom, 0px);
+    --sa-l: env(safe-area-inset-left, 0px);
+    --sa-r: env(safe-area-inset-right, 0px);
+  }
+  body {
+    background:var(--paper); color:var(--ink);
+    font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px; line-height:1.5;
+    padding:18px calc(16px + var(--sa-l)) calc(40px + var(--sa-b)) calc(16px + var(--sa-r));
+    max-width:600px; margin:0 auto;
+    -webkit-font-smoothing:antialiased;
+    /* 去掉移动端点击时的灰色高亮，改成我们自己的 :active 反馈 */
+    -webkit-tap-highlight-color:transparent;
+  }
+  b, .v { font-variant-numeric:tabular-nums; }
+  h1 { text-wrap:balance; }
+
+  /* ---------- 页头 ---------- */
+  .top { display:flex; align-items:center; gap:10px; margin-bottom:16px; }
+  .top h1 { font-size:21px; font-weight:700; letter-spacing:-.02em; }
+  .conn {
+    margin-left:auto; display:inline-flex; align-items:center; gap:6px;
+    font-size:11.5px; color:var(--ink3);
+    background:var(--card); border:1px solid var(--line);
+    padding:5px 11px; border-radius:var(--r-pill);
+  }
+  .conn i { width:6px; height:6px; border-radius:50%; background:var(--green); }
+  .conn.bad { color:#c2410c; }
+  .conn.bad i { background:#ef4444; }
+
+  /* ---------- 孪生卡片 ---------- */
+  .twin {
+    background:var(--card); border:1px solid var(--line);
+    border-radius:var(--r-card); overflow:hidden; box-shadow:var(--shadow);
+    margin-bottom:14px;
+    transform:perspective(1000px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));
+    transition:transform .35s cubic-bezier(.2,.8,.2,1);
+    will-change:transform;
+  }
+  .twinbar { display:flex; align-items:center; gap:10px; padding:13px 16px 0; }
+  .badge {
+    display:inline-flex; align-items:center; gap:6px;
+    background:var(--green-soft); color:var(--green-deep);
+    padding:4px 12px; border-radius:var(--r-pill);
+    font-size:12.5px; font-weight:650;
+  }
+  .twinbar .src { margin-left:auto; font-size:11px; color:var(--ink3); letter-spacing:.02em; }
+  .twinsvg { display:block; width:100%; }
+
+  .metrics { display:grid; grid-template-columns:1fr 1fr; border-top:1px solid var(--line); }
+  .metric { padding:12px 16px 14px; }
+  .metric:nth-child(odd) { border-right:1px solid var(--line); }
+  .metric:nth-child(n+3) { border-top:1px solid var(--line); }
+  .metric .k { display:block; font-size:11px; color:var(--ink3); letter-spacing:.06em; margin-bottom:2px; }
+  .metric .v { font-size:25px; font-weight:650; letter-spacing:-.02em; line-height:1.15; }
+  .metric .u { font-size:12px; color:var(--ink3); font-weight:500; margin-left:2px; }
+  .metric .v.na { color:var(--ink3); font-size:20px; }
+
+  /* ---------- 控制卡片 ---------- */
+  .ctl {
+    background:var(--card); border:1px solid var(--line);
+    border-radius:var(--r-card); box-shadow:var(--shadow);
+    margin-bottom:12px; overflow:hidden;
+  }
+  .row { display:flex; align-items:center; gap:10px; padding:14px 16px; }
+  .row + .row { border-top:1px solid var(--line); }
+  .row h2 { font-size:15px; font-weight:650; }
+  .sub { font-size:12px; color:var(--ink3); transition:color .2s; }
+
+  button {
+    font:inherit; cursor:pointer; border:0; border-radius:var(--r-ctl);
+    /* min-height 44px：手指最小可点尺寸 */
+    min-height:44px; padding:10px 16px; font-size:14px; font-weight:650;
+    touch-action:manipulation;          /* 去掉双击缩放的 300ms 延迟 */
+    -webkit-tap-highlight-color:transparent;
+    transition:transform .12s, background .18s, border-color .18s, box-shadow .18s;
+  }
+  button:active { transform:translateY(1px) scale(.985); }
+  button:focus-visible { outline:2.5px solid var(--green); outline-offset:2px; }
+  .primary { background:var(--green); color:#fff; box-shadow:0 1px 2px rgb(31 92 57 / .25); }
+  .primary:hover { background:var(--green-deep); }
+  .ghost { background:var(--paper); color:var(--ink); border:1px solid var(--line); }
+  .ghost:hover { background:#eaf1ea; }
+  .ghost.on { background:var(--green); color:#fff; border-color:transparent; }
+
+  input[type=range] {
+    -webkit-appearance:none; appearance:none;
+    width:100%; height:24px; background:transparent; cursor:pointer;
+  }
+  input[type=range]::-webkit-slider-runnable-track {
+    height:6px; border-radius:3px;
+    background:linear-gradient(90deg, var(--green) 0%, var(--green) var(--fill,0%), #e2ebe2 var(--fill,0%));
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance:none; appearance:none;
+    width:22px; height:22px; border-radius:50%;
+    background:#fff; border:2.5px solid var(--green);
+    margin-top:-8px; box-shadow:0 2px 6px rgb(29 43 33 / .18);
+  }
+  input[type=range]::-moz-range-track { height:6px; border-radius:3px; background:#e2ebe2; }
+  input[type=range]::-moz-range-thumb {
+    width:17px; height:17px; border-radius:50%;
+    background:#fff; border:2.5px solid var(--green);
+  }
+  input[type=range]:focus-visible { outline:2.5px solid var(--green); outline-offset:4px; border-radius:6px; }
+
+  input[type=number] {
+    font:inherit; font-variant-numeric:tabular-nums;
+    background:var(--paper); color:var(--ink);
+    border:1px solid var(--line); border-radius:var(--r-ctl);
+    padding:9px 8px; width:64px; text-align:center; font-weight:600;
+  }
+  input[type=number]:focus-visible { outline:2.5px solid var(--green); outline-offset:1px; }
+
+  .slider-wrap { padding:2px 16px 14px; }
+  .slider-head { display:flex; align-items:baseline; gap:8px; padding-bottom:2px; }
+  .slider-head .pct { margin-left:auto; font-size:17px; font-weight:700; color:var(--green-deep); }
+  .cap { font-size:11.5px; color:var(--ink3); margin-top:2px; }
+
+  .hint { font-size:12px; color:var(--ink3); line-height:1.6; padding:0 16px 15px; }
+
+  .cambar { padding:0 16px 16px; }
+  .shot {
+    width:100%; height:auto; display:none; cursor:zoom-in;
+    border-radius:var(--r-ctl); border:1px solid var(--line);
+    margin-top:10px; background:var(--paper);
+  }
+
+  /* 浇水进度条：反馈就在按钮下面，不用回头找孪生 */
+  .prog { display:none; height:6px; margin:2px 16px 12px; border-radius:3px;
+          background:#e2ebe2; overflow:hidden; }
+  .prog.show { display:block; }
+  .prog i { display:block; height:100%; width:0;
+            background:var(--green); border-radius:3px;
+            transition:width .35s linear; }
+
+  /* 点图全屏看 */
+  #lightbox {
+    position:fixed; inset:0; z-index:50; display:none; place-items:center;
+    background:rgb(8 18 12 / .94); padding:16px;
+  }
+  #lightbox.show { display:grid; }
+  #lightbox img {
+    max-width:100%; max-height:100%; border-radius:12px;
+    box-shadow:0 20px 60px rgb(0 0 0 / .5);
+  }
+  #lightbox p { color:#cfe0d4; font-size:12px; margin-top:12px; text-align:center; }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition:none !important; animation:none !important; }
+    .twin { transform:none !important; }
+  }
+
+  /* ---------- 开关（状态+动作合一，不再"关闭 [打开]"） ---------- */
+  .sw {
+    position:relative; flex:0 0 auto; width:54px; min-height:32px; height:32px;
+    margin-left:auto; padding:0;
+    border-radius:var(--r-pill); background:#dfe8e0;
+    border:1px solid var(--line); cursor:pointer;
+    touch-action:manipulation;
+    transition:background .2s, border-color .2s;
+  }
+  .sw::after {
+    content:''; position:absolute; top:2px; left:2px; width:26px; height:26px;
+    border-radius:50%; background:#fff; box-shadow:0 1px 3px rgb(29 43 33 / .25);
+    transition:transform .22s cubic-bezier(.2,.8,.2,1);
+  }
+  .sw.on { background:var(--green); border-color:transparent; }
+  .sw.on::after { transform:translateX(22px); }
+  .sw:focus-visible { outline:2.5px solid var(--green); outline-offset:3px; }
+  /* 扩大实际可点区域到 44px，但不改变视觉尺寸 */
+  .sw::before {
+    content:''; position:absolute; inset:-6px -4px; border-radius:var(--r-pill);
+  }
+
+  /* 自动日光开着时，滑块不可拖（不再"偷改"） */
+  input[type=range]:disabled { opacity:.4; cursor:not-allowed; }
+
+  /* ---------- 离线横幅 ---------- */
+  .banner {
+    display:none; gap:8px; align-items:flex-start;
+    background:#fff7ed; border:1px solid #fed7aa; color:#9a3412;
+    border-radius:var(--r-ctl); padding:11px 13px; font-size:12.5px;
+    line-height:1.55; margin-bottom:12px;
+  }
+  .banner.show { display:flex; }
+
+  /* ---------- 交互记录 ---------- */
+  .log { padding:0 16px 8px; }
+  .logitem { display:flex; gap:10px; align-items:baseline;
+             padding:9px 0; border-top:1px solid var(--line); font-size:12.5px; }
+  .logitem:first-child { border-top:0; }
+  .logitem .k {
+    flex:0 0 auto; font-size:11px; font-weight:650;
+    padding:1px 8px; border-radius:var(--r-pill);
+    background:var(--green-soft); color:var(--green-deep);
+  }
+  .logitem .k.off { background:#f1f5f9; color:#64748b; }
+  .logitem .x { flex:1; min-width:0; color:var(--ink2); word-break:break-word; }
+  .logitem .t { flex:0 0 auto; color:var(--ink3); font-size:11px; }
+  .logempty { padding:10px 0 12px; font-size:12px; color:var(--ink3); }
+
+  /* ---------- 孪生动画 ---------- */
+  #plant { transform-box:fill-box; transform-origin:50% 100%; animation:sway 7s ease-in-out infinite; }
+  #plant.droop { animation:none; transform:rotate(4deg) scaleY(.93); }
+  @keyframes sway { 0%,100%{transform:rotate(-1.3deg)} 50%{transform:rotate(1.3deg)} }
+
+  #wind path { stroke:#9fd8b6; stroke-width:3; stroke-linecap:round; opacity:0; }
+  #wind.on path { animation:gust 1.15s ease-in-out infinite; }
+  #wind.on path:nth-child(2) { animation-delay:.16s }
+  #wind.on path:nth-child(3) { animation-delay:.32s }
+  @keyframes gust { 0%{opacity:0; transform:translateX(-7px)} 45%{opacity:.9} 100%{opacity:0; transform:translateX(13px)} }
+
+  #rain line { stroke:#7cc4f0; stroke-width:3; stroke-linecap:round; opacity:0; }
+  #rain.on line { animation:fall .9s linear infinite; }
+  #rain.on line:nth-child(1) { animation-delay:.05s }
+  #rain.on line:nth-child(2) { animation-delay:.34s }
+  #rain.on line:nth-child(3) { animation-delay:.18s }
+  #rain.on line:nth-child(4) { animation-delay:.46s }
+  #rain.on line:nth-child(5) { animation-delay:.12s }
+  @keyframes fall { 0%{opacity:0; transform:translateY(-9px)} 25%{opacity:1} 100%{opacity:0; transform:translateY(28px)} }
+
+  #ripple.on { animation:ripple 1.2s ease-out infinite; }
+  @keyframes ripple {
+    0%   { opacity:0;   transform:scale(.5); }
+    30%  { opacity:.85; }
+    100% { opacity:0;   transform:scale(1.6); }
+  }
+  #ripple { transform-box:fill-box; transform-origin:50% 50%; }
+
+  /* 夜里整体压暗一点，像窗外的夜色 */
+  /* 夜里压暗：用 opacity 叠一层暗，而不是对整组做 filter（filter 会触发重绘） */
+  #nightveil { transition:opacity .8s; }
+
+  #fan .blades { transform-box:view-box; transform-origin:270px 168px; }
+  #fan.on .blades { animation:spin 1s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg) } }
+</style>
+</head>
+<body>
+
+  <div class="top">
+    <div>
+      <h1>花房</h1>
+      <div class="sub" style="margin-top:1px">SmartPlant 控制台 · 192.168.4.1</div>
+    </div>
+    <div class="conn" id="status" aria-live="polite"><i></i>连接中…</div>
+  </div>
+
+  <!-- 外网断开时，明确告诉用户哪些功能暂停，而不是让他去猜 -->
+  <div class="banner" id="banner">
+    <span>
+      <b>外网未连接</b>：AI 决策、微信推送、巴法云同步已暂停（都在等外网）。<br>
+      本地控制（灯 / 风扇 / 水泵 / 标定 / 拍照）不受影响。
+    </span>
+  </div>
+
+  <!-- ================= 数字孪生 ================= -->
+  <div class="twin" id="twin">
+    <div class="twinbar">
+      <span class="badge" id="moodbadge">🌱 开心</span>
+      <span class="src">实时孪生</span>
+    </div>
+
+    <svg viewBox="0 0 320 236" class="twinsvg" role="img" aria-label="植物数字孪生">
+      <defs>
+        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+          <stop id="sky0" offset="0" stop-color="#f4faf2"/>
+          <stop id="sky1" offset="100%" stop-color="#dcecdf"/>
+        </linearGradient>
+        <radialGradient id="sunGlow">
+          <stop offset="0" stop-color="#ffe9a8" stop-opacity=".85"/>
+          <stop offset="100%" stop-color="#ffe9a8" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="lampGlow">
+          <stop offset="0" stop-color="#ffd66b" stop-opacity=".55"/>
+          <stop offset="100%" stop-color="#ffd66b" stop-opacity="0"/>
+        </radialGradient>
+
+        <linearGradient id="leafFront" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#63b96f"/>
+          <stop offset="100%" stop-color="#2f7d4f"/>
+        </linearGradient>
+        <linearGradient id="leafBack" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#3f9360"/>
+          <stop offset="100%" stop-color="#1f5c39"/>
+        </linearGradient>
+
+        <linearGradient id="potg" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#8f4d2c"/>
+          <stop offset="18%" stop-color="#c8734a"/>
+          <stop offset="72%" stop-color="#b5653c"/>
+          <stop offset="100%" stop-color="#7e4023"/>
+        </linearGradient>
+        <linearGradient id="potrim" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#a05a34"/>
+          <stop offset="22%" stop-color="#e0996b"/>
+          <stop offset="78%" stop-color="#c9794e"/>
+          <stop offset="100%" stop-color="#8a4a29"/>
+        </linearGradient>
+        <linearGradient id="soilg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#4b3523"/>
+          <stop offset="100%" stop-color="#63452c"/>
+        </linearGradient>
+        <linearGradient id="stemg" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#2c7448"/>
+          <stop offset="100%" stop-color="#4f9e63"/>
+        </linearGradient>
+        <radialGradient id="groundShadow">
+          <stop offset="0" stop-color="#5d7a5f" stop-opacity=".26"/>
+          <stop offset="100%" stop-color="#5d7a5f" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+
+      <rect x="0" y="0" width="320" height="236" fill="url(#sky)"/>
+      <!-- 灯光暖色叠加：强度跟灯带亮度走 -->
+      <rect id="warmover" x="0" y="0" width="320" height="236" fill="#ffca5c" opacity="0"/>
+
+      <g id="sunWrap">
+        <circle cx="278" cy="44" r="44" fill="url(#sunGlow)" opacity=".4"/>
+        <circle id="sun" cx="278" cy="44" r="12" fill="#ffd05e"/>
+      </g>
+      <g id="moon" opacity="0">
+        <circle cx="278" cy="44" r="40" fill="#cfe6ff" opacity=".18"/>
+        <circle cx="278" cy="44" r="11" fill="#eef6ff"/>
+        <circle cx="283" cy="40" r="9" fill="#dfeaf7"/>
+      </g>
+
+      <ellipse id="glow" cx="160" cy="34" rx="120" ry="32" fill="url(#lampGlow)" opacity="0"/>
+      <rect id="lamp" x="30" y="16" width="212" height="7" rx="3.5" fill="#ffd66b" opacity="0.14"/>
+
+      <ellipse cx="160" cy="212" rx="62" ry="8" fill="url(#groundShadow)"/>
+
+      <g id="rain">
+        <line x1="140" y1="80" x2="140" y2="96"/>
+        <line x1="153" y1="68" x2="153" y2="84"/>
+        <line x1="166" y1="76" x2="166" y2="92"/>
+        <line x1="180" y1="66" x2="180" y2="82"/>
+        <line x1="192" y1="80" x2="192" y2="96"/>
+      </g>
+      <!-- 浇水面波纹：从土面扩散 -->
+      <ellipse id="ripple" cx="160" cy="153" rx="18" ry="3.2" fill="none"
+               stroke="#7cc4f0" stroke-width="2.4" opacity="0"/>
+
+      <g id="scene">
+      <g id="plant">
+        <!-- 整体放大 1.14 倍，围绕茎基(160,152)，让植物撑满画面 -->
+        <g transform="translate(160 152) scale(1.14) translate(-160 -152)">
+        <g transform="translate(159 132) rotate(-152) scale(.78)">
+          <path d="M0 0 C 12 -13 32 -15 44 -2 C 32 11 12 9 0 0 Z" fill="url(#leafBack)"/>
+        </g>
+        <g transform="translate(160 148) rotate(12) scale(.62)">
+          <path d="M0 0 C 12 -13 32 -15 44 -2 C 32 11 12 9 0 0 Z" fill="url(#leafBack)"/>
+        </g>
+        <g transform="translate(159 108) rotate(-118) scale(.7)">
+          <path d="M0 0 C 12 -13 32 -15 44 -2 C 32 11 12 9 0 0 Z" fill="url(#leafBack)"/>
+        </g>
+
+        <path d="M156 152 C 152 132 158 116 156 98 L162 98 C 164 116 158 132 162 152 Z" fill="url(#stemg)"/>
+
+        <g transform="translate(159 124) rotate(-42) scale(.95)">
+          <path d="M0 0 C 12 -13 32 -15 44 -2 C 32 11 12 9 0 0 Z" fill="url(#leafFront)"/>
+          <path d="M4 0 C 16 -2 30 -2 40 -1" fill="none" stroke="#ffffff" stroke-opacity=".45" stroke-width="1.4"/>
+        </g>
+        <g transform="translate(160 140) rotate(-16) scale(.82)">
+          <path d="M0 0 C 12 -13 32 -15 44 -2 C 32 11 12 9 0 0 Z" fill="url(#leafFront)"/>
+          <path d="M4 0 C 16 -2 30 -2 40 -1" fill="none" stroke="#ffffff" stroke-opacity=".4" stroke-width="1.3"/>
+        </g>
+        <g transform="translate(158 104) rotate(-92) scale(.55)">
+          <path d="M0 0 C 12 -13 32 -15 44 -2 C 32 11 12 9 0 0 Z" fill="url(#leafFront)"/>
+        </g>
+        </g>
+      </g>
+
+      <path d="M118 152 L202 152 L188 208 Q160 216 132 208 Z" fill="url(#potg)"/>
+      <path d="M118 152 L202 152 L188 208 Q160 216 132 208 Z" fill="none"
+            stroke="#6f3719" stroke-opacity=".35" stroke-width="1.2"/>
+      <rect x="110" y="142" width="100" height="12" rx="6" fill="url(#potrim)"/>
+      <ellipse cx="160" cy="152" rx="44" ry="6" fill="url(#soilg)"/>
+      <ellipse cx="152" cy="151" rx="16" ry="2.6" fill="#7c5a3c" opacity=".55"/>
+
+      <ellipse cx="139" cy="180" rx="5.5" ry="4" fill="#f4a08a" opacity=".55"/>
+      <ellipse cx="181" cy="180" rx="5.5" ry="4" fill="#f4a08a" opacity=".55"/>
+      <circle cx="146" cy="173" r="3.6" fill="#3a281a"/>
+      <circle cx="174" cy="173" r="3.6" fill="#3a281a"/>
+      <circle cx="147.2" cy="171.6" r="1.1" fill="#fff" opacity=".85"/>
+      <circle cx="175.2" cy="171.6" r="1.1" fill="#fff" opacity=".85"/>
+      <path id="mouth" d="M150 186 q10 8 20 0" fill="none" stroke="#3a281a"
+            stroke-width="2.6" stroke-linecap="round"/>
+      </g>
+
+      <!-- 夜色遮罩：用 opacity 变化，避免对整组做 filter 重绘 -->
+      <rect id="nightveil" x="0" y="0" width="320" height="236"
+            fill="#0d1f2a" opacity="0" pointer-events="none"/>
+
+      <g id="wind">
+        <path d="M214 158 h30"/><path d="M218 168 h34"/><path d="M212 178 h26"/>
+      </g>
+
+      <g id="fan">
+        <circle cx="270" cy="168" r="15" fill="#ffffff" fill-opacity=".72"/>
+        <circle cx="270" cy="168" r="15" fill="none" stroke="#c8d8cb" stroke-width="1.6"/>
+        <g class="blades">
+          <ellipse cx="270" cy="161.5" rx="4.4" ry="7.4" fill="#9fb6a6"/>
+          <ellipse cx="270" cy="161.5" rx="4.4" ry="7.4" fill="#9fb6a6" transform="rotate(120 270 168)"/>
+          <ellipse cx="270" cy="161.5" rx="4.4" ry="7.4" fill="#9fb6a6" transform="rotate(240 270 168)"/>
+        </g>
+        <circle cx="270" cy="168" r="2.6" fill="#7e9686"/>
+      </g>
+    </svg>
+
+    <div class="metrics">
+      <div class="metric"><span class="k">温度</span><span class="v"><b id="temp">--</b><span class="u">°C</span></span></div>
+      <div class="metric"><span class="k">湿度</span><span class="v"><b id="hum">--</b><span class="u">%</span></span></div>
+      <div class="metric"><span class="k">土壤</span><span class="v"><b id="soil">--</b><span class="u">mV</span></span></div>
+      <div class="metric"><span class="k">光照</span><span class="v"><b id="lux">--</b><span class="u">lx</span></span></div>
+    </div>
+  </div>
+
+  <!-- ================= 补光灯 ================= -->
+  <div class="ctl">
+    <div class="row">
+      <h2>补光灯</h2>
+      <span class="sub" id="dayphase" style="margin-left:auto" aria-live="polite">--</span>
+    </div>
+    <div class="row">
+      <div>
+        <div style="font-size:14px;font-weight:600">自动日光</div>
+        <div class="sub">05:00 渐亮，17:00 渐暗，夜里关灯</div>
+      </div>
+      <button id="autosw" class="sw" role="switch" aria-checked="false"
+              aria-label="自动日光" onclick="toggleAuto()"></button>
+    </div>
+    <div class="slider-wrap">
+      <div class="slider-head">
+        <span class="sub" id="lightcap">亮度</span>
+        <span class="pct" id="lightpct">0%</span>
+      </div>
+      <input type="range" id="light" min="0" max="100" value="0"
+             oninput="setLight(this.value)" aria-label="补光灯亮度">
+      <div class="cap" id="clocktext">时钟未同步</div>
+    </div>
+  </div>
+
+  <!-- ================= 风扇 ================= -->
+  <div class="ctl">
+    <div class="row">
+      <h2>风扇</h2>
+      <span class="sub" id="fanstate">关闭</span>
+      <button id="fansw" class="sw" role="switch" aria-checked="false"
+              aria-label="风扇" onclick="toggleFan()"></button>
+    </div>
+  </div>
+
+  <!-- ================= 浇水 ================= -->
+  <div class="ctl">
+    <div class="row">
+      <h2>浇水</h2>
+      <input type="number" id="sec" min="1" max="30" value="5" aria-label="浇水秒数"
+             style="margin-left:auto">
+      <button class="primary" onclick="water()">浇水</button>
+    </div>
+    <div class="hint" id="wsinfo" aria-live="polite">--</div>
+    <div class="prog" id="prog"><i id="progbar"></i></div>
+  </div>
+
+  <!-- ================= 交互记录（AI 双向交流） ================= -->
+  <div class="ctl">
+    <div class="row">
+      <h2>交互记录</h2>
+      <span class="sub" style="margin-left:auto" id="aihint">AI 与动作</span>
+    </div>
+    <div class="log" id="ailog" role="log" aria-live="polite" aria-label="交互记录">
+      <div class="logempty">还没有记录</div></div>
+  </div>
+
+  <!-- ================= 土壤标定 ================= -->
+  <div class="ctl">
+    <div class="row">
+      <h2>土壤标定</h2>
+      <span class="sub" style="margin-left:auto">决定自动浇水阈值</span>
+    </div>
+    <div class="row" style="flex-wrap:wrap">
+      <button class="ghost" onclick="cal('cal_dry')">记下干值</button>
+      <button class="ghost" onclick="cal('cal_wet')">记下湿值</button>
+      <button class="ghost" onclick="calClear()">清除标定</button>
+    </div>
+    <div class="hint" id="calinfo">读取中</div>
+  </div>
+
+  <!-- ================= 摄像头 ================= -->
+  <div class="ctl">
+    <div class="row">
+      <h2>摄像头</h2>
+      <span class="sub" style="margin-left:auto" id="caminfo">OV3660</span>
+      <button class="primary" onclick="snap()">拍一张</button>
+    </div>
+    <div class="cambar">
+      <img id="snapimg" class="shot" alt="摄像头快照" width="320" height="240">
+    </div>
+  </div>
+
+  <!-- 点图片全屏 -->
+  <div id="lightbox" onclick="closeShot()">
+    <div>
+      <img id="lightimg" alt="摄像头快照（全屏）">
+      <p>点任意处关闭</p>
+    </div>
+  </div>
+
+<script>
+let fanOn = false;
+let lightAuto = true;
+let lastClockSync = 0;
+let tick = 0;              /* 轮询节拍：状态 2 秒一次，交互记录 6 秒一次 */
+
+/* 昼夜四态的天空渐变 + 名字 */
+const SKY = {
+  0: ['#1b3129', '#264a3d'],   /* 夜 */
+  1: ['#fdf1e0', '#e8f0d6'],   /* 日出 */
+  2: ['#f4faf2', '#dcecdf'],   /* 白天 */
+  3: ['#fbe6d2', '#e6ddc9']    /* 日落 */
+};
+const PHASE_NAME = ['夜', '日出', '白天', '日落'];
+let lightMax = 0;
+
+/* 表情枚举：与固件 express_mood() 的 mood_idx 一一对应，前端只查表不判断。
+ * 0开心 1渴了 2热了 3冷了 4缺光 5闷了 */
+const MOOD_EMOJI = ['🌱', '💧', '🥵', '🥶', '🌑', '😷'];
+const MOOD_MOUTH = [
+  'M150 186 q10 8 20 0',
+  'M150 188 q10 -7 20 0',
+  'M152 185 a9 7 0 0 0 18 0',
+  'M150 187 q10 -5 20 0',
+  'M150 186 h20',
+  'M150 186 q5 6 10 0 q5 6 10 0'
+];
+
+function setSub(el, on, onText, offText) {
+  if (!el) return;
+  el.textContent = on ? onText : offText;
+  el.style.color = on ? 'var(--green)' : '';
+  el.style.fontWeight = on ? '650' : '';
+}
+
+function applyTwin(s) {
+  const mi = Number.isFinite(s.mood_idx) ? s.mood_idx : 0;
+  document.getElementById('mouth').setAttribute('d', MOOD_MOUTH[mi] || MOOD_MOUTH[0]);
+  document.getElementById('moodbadge').textContent = (MOOD_EMOJI[mi] || '🌱') + ' ' + (s.mood || '');
+
+  document.getElementById('plant').classList.toggle('droop', mi === 1);
+  document.getElementById('wind').classList.toggle('on', !!s.fan);
+  document.getElementById('fan').classList.toggle('on', !!s.fan);
+  document.getElementById('rain').classList.toggle('on', !!s.pump);
+  document.getElementById('ripple').classList.toggle('on', !!s.pump);
+
+  /* 补光灯：灯条、暖色叠加、光晕都跟真实亮度走 */
+  const lp = Math.max(0, Math.min(100, Number(s.light) || 0)) / 100;
+  document.getElementById('lamp').setAttribute('opacity', (0.14 + 0.86 * lp).toFixed(3));
+  document.getElementById('glow').setAttribute('opacity', (lp * 1.0).toFixed(3));
+  document.getElementById('warmover').setAttribute('opacity', (lp * 0.16).toFixed(3));
+
+  /* 光照传感器 */
+  const sun = document.getElementById('sun');
+  const o = s.lux_ok ? Math.min(1, Math.log10(1 + (Number(s.lux) || 0)) / 3) : 0.42;
+  sun.setAttribute('opacity', Math.max(0.42, o).toFixed(2));
+}
+
+/* 昼夜：天空渐变 + 太阳/月亮 + 夜间压暗 */
+function applyDay(s) {
+  const ph = (s.phase >= 0 && s.phase <= 3) ? s.phase : 2;
+  const c = SKY[ph];
+  document.getElementById('sky0').setAttribute('stop-color', c[0]);
+  document.getElementById('sky1').setAttribute('stop-color', c[1]);
+
+  const night = (ph === 0);
+  document.getElementById('moon').style.opacity = night ? '1' : '0';
+  document.getElementById('sunWrap').style.opacity = night ? '0' : '1';
+  document.getElementById('nightveil').setAttribute('opacity', night ? '0.16' : '0');
+
+  const t = s.clock_ok
+    ? (String(s.hour).padStart(2, '0') + ':' + String(s.min).padStart(2, '0'))
+    : '--:--';
+  document.getElementById('dayphase').textContent = PHASE_NAME[ph] + ' ' + t;
+
+  /* 自动日光开关 + 滑块禁用 */
+  lightAuto = !!s.auto;
+  const asw = document.getElementById('autosw');
+  asw.classList.toggle('on', lightAuto);
+  asw.setAttribute('aria-checked', lightAuto ? 'true' : 'false');
+  const sliderEl = document.getElementById('light');
+  sliderEl.disabled = lightAuto;
+  document.getElementById('lightcap').textContent = lightAuto
+    ? '亮度（自动模式）'
+    : ('亮度（手动，上限 ' + (lightMax || 80) + '%）');
+  document.getElementById('clocktext').textContent = s.clock_ok
+    ? ('时钟已同步 ' + t + '（' + PHASE_NAME[ph] + '）')
+    : '时钟未同步，正在用手机时间校准';
+
+  /* 补光灯数值 */
+  if (document.activeElement !== sliderEl) {
+    sliderEl.value = s.light;
+    document.getElementById('lightpct').textContent = s.light + '%';
+    sliderEl.style.setProperty('--fill', (s.light / (lightMax || 100) * 100) + '%');
+  }
+  refreshAiLog();
+}
+
+/* 用手机时间给设备校时：不通外网也能有准点 */
+function maybeSyncClock(s) {
+  const now = Date.now();
+  if (now - lastClockSync < 300000) return;      /* 5 分钟一次足够 */
+  const d = new Date();
+  const locMin = d.getHours() * 60 + d.getMinutes();
+  const devMin = s.clock_ok ? (s.hour * 60 + s.min) : -9999;
+  if (s.clock_ok && Math.abs(devMin - locMin) <= 2) { lastClockSync = now; return; }
+  lastClockSync = now;
+  fetch('/api/action?action=settime&value=' + Math.floor(now / 1000))
+    .then(() => setTimeout(refresh, 600));
+}
+
+function toggleAuto() {
+  fetch('/api/action?action=auto&value=' + (lightAuto ? 0 : 1))
+    .then(() => setTimeout(refresh, 400));
+}
+
+function agoText(sec) {
+  if (sec < 60) return sec + ' 秒前';
+  if (sec < 3600) return Math.floor(sec / 60) + ' 分钟前';
+  if (sec < 86400) return Math.floor(sec / 3600) + ' 小时前';
+  return Math.floor(sec / 86400) + ' 天前';
+}
+
+async function refresh() {
+  const conn = document.getElementById('status');
+  try {
+    const r = await fetch('/api/state');
+    const s = await r.json();
+
+    document.getElementById('temp').textContent = s.temp.toFixed(1);
+    document.getElementById('hum').textContent = s.hum.toFixed(1);
+    document.getElementById('soil').textContent = s.soil;
+    const luxEl = document.getElementById('lux');
+    luxEl.textContent = s.lux_ok ? Math.round(s.lux) : '--';
+    luxEl.parentElement.classList.toggle('na', !s.lux_ok);
+
+    conn.className = 'conn';
+    conn.innerHTML = '<i></i>已连接';
+    applyTwin(s);
+    applyDay(s);
+    maybeSyncClock(s);
+
+    fanOn = !!s.fan;
+    const fsw = document.getElementById('fansw');
+    fsw.classList.toggle('on', fanOn);
+    fsw.setAttribute('aria-checked', fanOn ? 'true' : 'false');
+    document.getElementById('fanstate').textContent = fanOn ? '运行中' : '';
+
+    /* 浇水：状态机 + 距上次多久 */
+    const wsi = document.getElementById('wsinfo');
+    const wsName = s.ws || '待机';
+    const left = Number(s.pump_left) || 0;
+    const total = Number(s.pump_total) || 0;
+
+    if (left > 0) {
+      wsi.textContent = '浇水中 · 还剩 ' + left + ' 秒';
+    } else if (typeof s.water_ago === 'number' && s.water_ago >= 0) {
+      wsi.textContent = wsName + ' · 上次浇水 ' + agoText(s.water_ago);
+    } else {
+      wsi.textContent = wsName + ' · 本次开机后还没浇过水';
+    }
+    wsi.style.color = left > 0 ? 'var(--green)' : '';
+    wsi.style.fontWeight = left > 0 ? '650' : '';
+
+    /* 进度条：按钮正下方，按下去立刻能看到 */
+    const prog = document.getElementById('prog');
+    const bar = document.getElementById('progbar');
+    prog.classList.toggle('show', left > 0 && total > 0);
+    if (left > 0 && total > 0) {
+      bar.style.width = Math.min(100, (1 - left / total) * 100).toFixed(1) + '%';
+    } else {
+      bar.style.width = '0%';
+    }
+
+    /* 外网状态：断了就明说哪些功能在等 */
+    document.getElementById('banner').classList.toggle('show', !s.net);
+
+    /* 滑块上限（外观/文案由 applyDay 统一管，这里只同步 max） */
+    const slider = document.getElementById('light');
+    if (s.light_max > 0 && s.light_max !== lightMax) {
+      lightMax = s.light_max;
+      slider.max = lightMax;
+    }
+    if (document.activeElement !== slider) {
+      slider.value = s.light;
+      document.getElementById('lightpct').textContent = s.light + '%';
+      slider.style.setProperty('--fill', (s.light / (lightMax || 100) * 100) + '%');
+    }
+
+    /* 交互记录变化没那么快，6 秒拉一次就够，省一半请求 */
+    if ((tick++ % 3) === 0) refreshAiLog();
+
+    const ci = document.getElementById('calinfo');
+    if (!s.thr) {
+      ci.textContent = '未标定，自动浇水已禁用。把传感器放在空气里点「记下干值」，泡进水里点「记下湿值」。';
+    } else {
+      ci.textContent = '阈值 ' + s.thr + ' mV（干 ' + s.dry + '，湿 ' + s.wet +
+        '）。读数高于阈值才会自动浇水。';
+    }
+  } catch (e) {
+    conn.className = 'conn bad';
+    conn.innerHTML = '<i></i>离线';
+  }
+}
+
+/* 交互记录：AI 决策 / 动作 / 离线原因，读固件里的环形缓冲 */
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+  });
+}
+
+async function refreshAiLog() {
+  const box = document.getElementById('ailog');
+  try {
+    const r = await fetch('/api/ai');
+    if (!r.ok) throw new Error('no ai');
+    const d = await r.json();
+    const ev = Array.isArray(d.events) ? d.events : [];
+    if (!ev.length) {
+      box.innerHTML = '<div class="logempty">还没有记录。按一下「浇水」，或者等 AI 决策一次就会出现。</div>';
+      return;
+    }
+    box.innerHTML = ev.slice().reverse().map(function (e) {
+      const off = (e.k === '离线' || e.k === '失败');
+      return '<div class="logitem">' +
+        '<span class="k' + (off ? ' off' : '') + '">' + esc(e.k) + '</span>' +
+        '<span class="x">' + esc(e.x) + '</span>' +
+        '<span class="t">' + agoText(e.ago) + '</span>' +
+        '</div>';
+    }).join('');
+  } catch (err) {
+    box.innerHTML = '<div class="logempty">交互记录暂不可用（固件还没升级？）</div>';
+  }
+}
+
+function setLight(v) {  document.getElementById('lightpct').textContent = v + '%';
+  document.getElementById('light').style.setProperty('--fill', (v / (lightMax || 100) * 100) + '%');
+  /* 自动日光模式下拖滑块 = 我要手动，顺手把自动关掉（像手机亮度那样） */
+  if (lightAuto) {
+    fetch('/api/action?action=auto&value=0')
+      .then(() => fetch('/api/action?action=light&value=' + v))
+      .then(() => setTimeout(refresh, 350));
+  } else {
+    fetch('/api/action?action=light&value=' + v).then(() => setTimeout(refresh, 300));
+  }
+}
+function toggleFan() {
+  fetch('/api/action?action=fan&value=' + (fanOn ? 0 : 1)).then(() => setTimeout(refresh, 400));
+}
+function water() {
+  const s = document.getElementById('sec').value;
+  fetch('/api/action?action=water&value=' + s).then(() => setTimeout(refresh, 500));
+}
+function cal(what) {
+  fetch('/api/action?action=' + what + '&value=0').then(() => setTimeout(refresh, 600));
+}
+/* 清标定是破坏性操作：先确认，避免误触把标定洗掉 */
+function calClear() {
+  if (!confirm('清除土壤标定？\n\n清除后自动浇水会停用，需要重新标定干/湿两个值。')) return;
+  fetch('/api/action?action=cal_clear&value=0').then(() => setTimeout(refresh, 600));
+}
+function snap() {
+  const img = document.getElementById('snapimg');
+  const info = document.getElementById('caminfo');
+  info.textContent = '拍摄中…';
+  const probe = new Image();
+  probe.onload = () => {
+    img.src = probe.src;
+    img.style.display = 'block';
+    info.textContent = probe.naturalWidth + '×' + probe.naturalHeight + ' · 点图放大';
+  };
+  probe.onerror = () => {
+    img.style.display = 'none';
+    info.textContent = '摄像头没响应，看串口 cam 日志';
+  };
+  probe.src = '/api/snapshot?t=' + Date.now();
+}
+
+/* 点照片全屏看 */
+function openShot(src) {
+  if (!src) return;
+  document.getElementById('lightimg').src = src;
+  document.getElementById('lightbox').classList.add('show');
+}
+function closeShot() {
+  document.getElementById('lightbox').classList.remove('show');
+}
+document.getElementById('snapimg').addEventListener('click', function () {
+  openShot(this.src);
+});
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape') closeShot();
+});
+
+/* 轻微透视跟随手指/鼠标，给孪生卡片一点立体感，不做夸张动效。
+ * rect 只在进入时读一次，pointermove 里不再读布局（避免每帧强制重排）。 */
+(function tilt() {
+  const card = document.getElementById('twin');
+  if (!card || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  let rect = null;
+
+  card.addEventListener('pointerenter', () => { rect = card.getBoundingClientRect(); });
+  card.addEventListener('pointerdown', () => { rect = card.getBoundingClientRect(); });
+  card.addEventListener('pointermove', (e) => {
+    if (!rect) rect = card.getBoundingClientRect();
+    const px = (e.clientX - rect.left) / rect.width - 0.5;
+    const py = (e.clientY - rect.top) / rect.height - 0.5;
+    card.style.setProperty('--ry', (px * 7).toFixed(2) + 'deg');
+    card.style.setProperty('--rx', (-py * 5).toFixed(2) + 'deg');
+  });
+  const reset = () => {
+    rect = null;
+    card.style.setProperty('--ry', '0deg');
+    card.style.setProperty('--rx', '0deg');
+  };
+  card.addEventListener('pointerleave', reset);
+  card.addEventListener('pointercancel', reset);
+  window.addEventListener('resize', () => { rect = null; }, { passive: true });
+})();
+
+setInterval(refresh, 2000);
+refresh();
+</script>
+</body>
+</html>

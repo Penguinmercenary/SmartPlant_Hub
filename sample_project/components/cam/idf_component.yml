@@ -1,0 +1,6 @@
+## cam 组件的托管依赖声明。
+## idf.py build 时会自动从 components.espressif.com 拉取（需要联网），
+## 第一次构建会多花几十秒，之后缓存在 managed_components/ 里。
+dependencies:
+  idf: ">=5.0"
+  espressif/esp32-camera: "^2.0.0"
