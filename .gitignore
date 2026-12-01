@@ -1,0 +1,39 @@
+# ===== ESP-IDF 构建产物 =====
+sample_project/build/
+build/
+*.o
+*.obj
+*.a
+*.elf
+*.bin
+*.map
+sdkconfig.old
+
+# idf.py reconfigure 会重新拉组件，不进历史
+sample_project/managed_components/
+
+# ===== Node / 前端 =====
+node_modules/
+dist/
+
+# ===== 可再生成的渲染图 =====
+# 定稿图另存 docs/img/；这些是工作中间产物，重建脚本一跑就有，别撑大历史
+web/assets/renders/
+hardware/concept/
+*.blend1
+*.blend2
+
+# ===== Agent 工具配置（不属于项目本体）=====
+.agents/
+.claude/
+
+# ===== Python =====
+__pycache__/
+*.pyc
+
+# ===== 系统 / 编辑器 =====
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
